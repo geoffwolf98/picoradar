@@ -1,0 +1,7 @@
+build-pico/
+pf_host
+test_parse
+test_http
+*.uf2
+*.o
+__pycache__/

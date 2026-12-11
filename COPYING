@@ -1,0 +1,77 @@
+PicoRadar: licences and credits
+================================
+
+PicoRadar's own code
+---------------------
+
+Everything in this repository not listed under "Other people's work"
+below, including the code that came from simimod and PicoWikiGuide (the
+same author), is under the Zero-Clause BSD licence (0BSD):
+
+  Permission to use, copy, modify, and/or distribute this software for
+  any purpose with or without fee is hereby granted.
+
+  THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL
+  WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED
+  WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE
+  AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL
+  DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR
+  PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+  TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+  PERFORMANCE OF THIS SOFTWARE.
+
+The PSRAM driver (pico/psram.c, .pio) comes from simimod (same author).
+The LCD's 16 bit colour set-up follows PicoC64 (same author), itself
+from the PicoCalc-MCUME work; the init sequence is ClockworkPi's.
+
+
+Other people's work
+-------------------
+
+Each keeps its own licence; the original notices are kept in the files.
+
+* FatFs R0.16 (third_party/fatfs)
+  ChaN, http://elm-chan.org/fsw/ff/
+  1-clause BSD style licence: third_party/fatfs/LICENSE.txt
+  Changed: settings only (top of ffconf.h).
+
+* pngle (third_party/pngle), kikuchan, MIT licence (third_party/pngle/LICENSE),
+  with its copy of miniz's inflater by Rich Geldreich (public domain /
+  unlicense, see the notice in miniz.c). Unchanged.
+
+* TJpgDec R0.03 (third_party/tjpgd), ChaN, with Bodmer's additions, as in
+  PicoWikiGuide: "no restriction on use" (notice in tjpgd.c and README.txt).
+  Changed: settings only (tjpgdcnf.h: RGB565 out).
+
+* src/inflate.c: a raw deflate decoder after puff.c by Mark Adler
+  (zlib licence; see the notice in the file).
+
+* Fonts (fonts/fonts.c): bitmaps made from the Liberation fonts
+  (Liberation Serif, Liberation Sans, Liberation Sans Bold), digitized
+  data by Ascender Corporation, published by Red Hat. Liberation 1.x is
+  under the GNU GPL version 2 with the font embedding exception (using
+  the fonts in a program does not put the program under the GPL);
+  Liberation 2.x is under the SIL Open Font Licence 1.1.
+
+Built with, not included in this repository:
+
+* Raspberry Pi Pico SDK (BSD 3-clause), Raspberry Pi Ltd.
+* lwIP TCP/IP stack (BSD 3-clause), Adam Dunkels and the lwIP authors.
+* mbedTLS (Apache 2.0 or GPL 2.0+, used under Apache 2.0), the Mbed TLS
+  authors: TLS for the HTTPS requests.
+* cyw43-driver (Wi-Fi), Georg Robotics and Raspberry Pi: free to use
+  on Raspberry Pi's own chips (its LICENSE.RP). The Wi-Fi chip's
+  firmware comes into the UF2 through it, on the same terms.
+
+
+Data and map services (used, not included)
+------------------------------------------
+
+* Aircraft: airplanes.live, adsb.lol (ODbL), adsb.fi; your own receiver.
+* Routes and aircraft details: adsbdb.com.
+* Positioning: BeaconDB (beacondb.net), postcodes.io (Ordnance Survey
+  and Royal Mail data, OGL), ip-api.com.
+* Map tiles, fetched by tools/pfmaps.py for the user's own card:
+  OpenTopoMap (CC-BY-SA), OpenStreetMap contributors (ODbL), Esri World
+  Imagery and grey canvases. Their credit line is shown on the map.
+No map tiles or flight data are included in this repository.
