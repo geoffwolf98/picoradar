@@ -20,7 +20,7 @@ include_directories(${TOP}/src ${TOP}/fonts ${TOP}/third_party/fatfs ${TOP}/thir
 
 add_executable(picoradar
 	main.c lcd.c kbd.c sd.c diskio_sd.c net.c psram.c sound.c
-	${TOP}/src/app.c ${TOP}/src/kinds.c ${TOP}/src/adsb.c ${TOP}/src/json.c ${TOP}/src/geo.c ${TOP}/src/fb.c
+	${TOP}/src/app.c ${TOP}/src/cache.c ${TOP}/src/kinds.c ${TOP}/src/adsb.c ${TOP}/src/json.c ${TOP}/src/geo.c ${TOP}/src/fb.c
 	${TOP}/src/tiles.c ${TOP}/src/tiledec.c ${TOP}/src/font.c ${TOP}/src/inflate.c ${TOP}/src/gfx.c ${TOP}/fonts/fonts.c
 	${TOP}/third_party/fatfs/ff.c ${TOP}/third_party/fatfs/ffsystem.c ${TOP}/third_party/fatfs/ffunicode.c
 	${TOP}/third_party/pngle/pngle.c ${TOP}/third_party/pngle/miniz.c ${TOP}/third_party/tjpgd/tjpgd.c)
@@ -28,7 +28,7 @@ target_compile_definitions(picoradar PRIVATE PICO_STACK_SIZE=0x1000 PICO_MALLOC_
 	CYW43_LWIP=1 PNGLE_NO_GAMMA_CORRECTION=1 CYW43_PIO_CLOCK_DIV_DYNAMIC=1)
 target_link_libraries(picoradar pico_stdlib pico_cyw43_arch_lwip_poll pico_lwip_mbedtls pico_mbedtls
 	hardware_spi hardware_i2c hardware_watchdog hardware_pio hardware_dma hardware_vreg hardware_clocks hardware_pwm)
-set_source_files_properties(main.c net.c ${TOP}/src/app.c ${TOP}/src/kinds.c ${TOP}/src/adsb.c ${TOP}/src/json.c
+set_source_files_properties(main.c net.c ${TOP}/src/app.c ${TOP}/src/cache.c ${TOP}/src/kinds.c ${TOP}/src/adsb.c ${TOP}/src/json.c
 	${TOP}/src/tiles.c ${TOP}/src/tiledec.c ${TOP}/src/fb.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Wno-unused-parameter;-Wno-format-truncation")
 pico_generate_pio_header(picoradar ${CMAKE_CURRENT_LIST_DIR}/psram.pio)
 pico_enable_stdio_usb(picoradar 0)

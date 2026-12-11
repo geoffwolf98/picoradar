@@ -24,7 +24,7 @@
 #include "plat.h"
 
 #define HTTP_TIMEOUT_MS 25000
-#define UA "PicoRadar/0.6.0 (PicoCalc)"
+#define UA "PicoRadar/0.6.1 (PicoCalc)"
 
 /* ------------------------------------------------------------------ */
 /* Wi-Fi */

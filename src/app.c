@@ -22,6 +22,7 @@
 #include "tiles.h"
 #include "tiledec.h"
 #include "kinds.h"
+#include "cache.h"
 
 #define CFG_PATH  "/PICORADAR/PICORADAR.CFG"
 #define WIFI_PATH "/config_ftp.conf"	/* shared with PicoCalc_FTP, simimod, PicoC64 */
@@ -60,6 +61,7 @@ static struct cfg {
 	int paths;		/* the same, for the paths flown */
 	int colour;		/* 0 by altitude, 1 by kind */
 	int ping;		/* radar ping: 0 off, 1 classic, 2 deep sonar, 3 submarine, 4 blip */
+	int cache_mb;		/* map cache limit, 0: none */
 	int max_ac;		/* aircraft table size (from the next start) */
 	int clock;		/* CPU MHz, 150 or 200 (from the next start) */
 	int show;		/* SHOW_ */
@@ -108,6 +110,7 @@ static void cfg_load(void)
 	cfg.zoom = 9;
 	cfg.rings = 1;
 	cfg.max_ac = 400;
+	cfg.cache_mb = 1000;
 	cfg.clock = 150;
 	cfg.sweep = 4;
 	snprintf(cfg.map, sizeof(cfg.map), "OSM");
@@ -156,6 +159,9 @@ static void cfg_load(void)
 	for (int i = 0; i < 3; i++)
 		if (!strcmp(v, label_name[i]))
 			cfg.paths = i;
+	kv(t, "cache_mb", v, sizeof(v));
+	if (v[0])
+		cfg.cache_mb = atoi(v) < 0 ? 0 : atoi(v);
 	kv(t, "ping", v, sizeof(v));
 	for (int i = 0; i < 5; i++)
 		if (!strcmp(v, ping_name[i]))
@@ -232,7 +238,7 @@ static void cfg_save(void)
 		      cfg.view == VIEW_RADAR ? "radar" : "map", cfg.sweep,
 		      label_name[cfg.paths]);
 	n += snprintf(t + n, sizeof(t) - n, "max_aircraft=%d\ncpu_mhz=%d\n", cfg.max_ac, cfg.clock);
-	n += snprintf(t + n, sizeof(t) - n, "ping=%s\n", ping_name[cfg.ping]);
+	n += snprintf(t + n, sizeof(t) - n, "ping=%s\ncache_mb=%d\n", ping_name[cfg.ping], cfg.cache_mb);
 	n += snprintf(t + n, sizeof(t) - n, "colour=%s\nshow=%s\nshow_airline=%s\n",
 		      cfg.colour ? "kind" : "altitude", show_key[cfg.show], cfg.show_al);
 	n += snprintf(t + n, sizeof(t) - n,
@@ -1255,8 +1261,55 @@ static void draw_help(void)
 	fb_text(8, SCREEN_H - 6, FONT_SMALL, "adsbdb.com, beacondb.net, postcodes.io, ip-api.com", C_GREY);
 }
 
+/* ------------------------------------------------------------------ */
+/* the map tile cache: counted at start, kept under the limit */
+
+static int cache_tiles = -1;	/* -1: not counted */
+static int clear_armed;		/* Settings: Enter once more to clear */
+static const char *cache_doing;
+
+static void cache_progress(int done)
+{
+	char b[48];
+	snprintf(b, sizeof(b), "%d tiles...", done);
+	app_message(cache_doing, b, "Please wait");
+}
+
+static void cache_check(void)
+{
+	long limit = (long)cfg.cache_mb * 1024 / CACHE_TILE_KB;	/* tiles */
+	if (!cfg.cache_mb || cache_tiles < 0 || cache_tiles <= limit)
+		return;
+	cache_doing = "Tidying the map cache";
+	cache_tiles = cache_trim(cfg.have_home ? cfg.lat : view_lat, cfg.have_home ? cfg.lon : view_lon,
+				 (int)(limit * 8 / 10), cache_progress);	/* down to 80% */
+	dirty = 1;
+}
+
+static void cache_clear_now(void)
+{
+	char b[48];
+	cache_doing = "Clearing the map cache";
+	int n = cache_clear(cache_progress);
+	cache_tiles = 0;
+	maps_close();
+	snprintf(b, sizeof(b), "Map cache cleared: %d tiles", n);
+	say(b);
+}
+
+static void fmt_mb(char *b, int n, long mb)
+{
+	if (mb >= 1000)
+		snprintf(b, n, "%.1f GB", mb / 1000.0);
+	else
+		snprintf(b, n, "%ld MB", mb);
+}
+
 enum { SET_VIEW, SET_SOURCE, SET_LOLKEY, SET_RADIUS, SET_MAP, SET_COLOUR, SET_SHOW, SET_LABELS, SET_PATHS,
-       SET_RINGS, SET_UNITS, SET_REFRESH, SET_SWEEP, SET_PING, SET_MAXAC, SET_CLOCK, SET_COUNT };
+       SET_RINGS, SET_UNITS, SET_REFRESH, SET_SWEEP, SET_PING, SET_CACHE, SET_CLEAR, SET_MAXAC, SET_CLOCK,
+       SET_COUNT };
+#define SET_VIS 15	/* rows on screen; the page scrolls */
+static int set_top;
 static int key_edit;		/* typing: 1 the adsb.lol key, 2 an airline code */
 static char key_buf[64];
 static int key_n;
@@ -1275,10 +1328,37 @@ static void draw_settings(void)
 {
 	char v[64];
 	page_head("Settings");
-	for (int r = 0; r < SET_COUNT; r++) {
+	if (set_row < set_top)
+		set_top = set_row;
+	if (set_row >= set_top + SET_VIS)
+		set_top = set_row - SET_VIS + 1;
+	if (set_top > 0)
+		fb_text(SCREEN_W - 14, 16, FONT_SMALL, "^", C_GREY);
+	if (set_top + SET_VIS < SET_COUNT)
+		fb_text(SCREEN_W - 14, 40 + SET_VIS * 15 - 2, FONT_SMALL, "v", C_GREY);
+	for (int r = set_top; r < SET_COUNT && r < set_top + SET_VIS; r++) {
 		const char *name = "";
-		int y = 40 + r * 14;
+		int y = 40 + (r - set_top) * 15;
 		switch (r) {
+		case SET_CACHE: {
+			char a[16], b2[16];
+			name = "Map cache limit";
+			fmt_mb(b2, sizeof(b2), cache_tiles < 0 ? 0 : (long)cache_tiles * CACHE_TILE_KB / 1024);
+			if (cfg.cache_mb) {
+				fmt_mb(a, sizeof(a), cfg.cache_mb);
+				snprintf(v, sizeof(v), "%s (using %s)", a, b2);
+			} else {
+				snprintf(v, sizeof(v), "none (using %s)", b2);
+			}
+			break;
+		}
+		case SET_CLEAR:
+			name = "Clear map cache";
+			if (clear_armed)
+				snprintf(v, sizeof(v), "Enter again: delete %d tiles", cache_tiles < 0 ? 0 : cache_tiles);
+			else
+				snprintf(v, sizeof(v), "Enter");
+			break;
 		case SET_VIEW:
 			name = "Display";
 			snprintf(v, sizeof(v), "%s", cfg.view == VIEW_RADAR ? "radar (green CRT)" : "map");
@@ -1362,12 +1442,12 @@ static void draw_settings(void)
 			break;
 		}
 		if (r == set_row)
-			fb_fill(0, y - 11, SCREEN_W, 14, RGB(50, 70, 110));
+			fb_fill(0, y - 11, SCREEN_W - 16, 15, clear_armed && r == SET_CLEAR ? RGB(120, 40, 40) : RGB(50, 70, 110));
 		fb_text(8, y, FONT_SMALLL, name, C_GREY);
 		fb_text_fit(120, y, FONT_SMALLL, v, SCREEN_W - 126, C_WHITE);
 	}
 	{
-		int y = 40 + SET_COUNT * 14 + 2;
+		int y = 40 + SET_VIS * 15 - 4;
 		snprintf(v, sizeof(v), "Local: %s", cfg.local_url[0] ? cfg.local_url :
 			 "set local_url= in /PICORADAR/PICORADAR.CFG");
 		fb_text_fit(8, y + 14, FONT_SMALL, v, SCREEN_W - 16, C_GREY);
@@ -1448,7 +1528,9 @@ static void draw(void)
 	}
 	if (toast[0] && plat_ms() < toast_until) {
 		int w = fb_text_w(FONT_TEXT, toast) + 16;
-		int x = (SCREEN_W - w) / 2, y = SCREEN_H / 2 + 60;
+		/* on the map, below the middle; on the other pages over the bottom
+		 * line of hints, so it never covers the row being changed */
+		int x = (SCREEN_W - w) / 2, y = screen == S_MAP ? SCREEN_H / 2 + 60 : SCREEN_H - 24;
 		fb_fill(x, y, w, 24, C_BLACK);
 		fb_rect(x, y, w, 24, C_YELLOW);
 		fb_text(x + 8, y + 17, FONT_TEXT, toast, C_WHITE);
@@ -1739,8 +1821,13 @@ static void job_done(int ok)
 		printf("tile %d/%ld/%ld ok=%d st=%d good=%d %s\n", tj.z, tj.x, tj.y, ok, st, good, tiledec_error());
 #endif
 		maps_tile_done(tj.z, tj.x, tj.y, good);
-		if (good)
+		if (good) {
 			dirty = 1;
+			if (cache_tiles >= 0) {
+				cache_tiles++;
+				cache_check();
+			}
+		}
 		if (!good) {
 			if (ok && st != 200)
 				snprintf(tile_err, sizeof(tile_err), "map tiles: HTTP %d", st);
@@ -1979,6 +2066,18 @@ static void change_setting(int d)
 		if (cfg.ping)
 			plat_ping(cfg.ping);	/* hear it */
 		break;
+	case SET_CACHE: {
+		static const int m[] = { 0, 250, 500, 1000, 2000, 4000 };
+		int i = 0;
+		while (i < 5 && m[i] != cfg.cache_mb)
+			i++;
+		i = (i + d + 6) % 6;
+		cfg.cache_mb = m[i];
+		cache_check();	/* a smaller limit: trim now */
+		break;
+	}
+	case SET_CLEAR:
+		return;
 	case SET_MAXAC: {
 		static const int m[] = { 100, 200, 300, 400, 500, 600, 800 };
 		int i = 0;
@@ -1986,12 +2085,10 @@ static void change_setting(int d)
 			i++;
 		i = (i + d + 7) % 7;
 		cfg.max_ac = m[i];
-		say("Shift+R to restart with it");
 		break;
 	}
 	case SET_CLOCK:
 		cfg.clock = cfg.clock == 200 ? 150 : 200;
-		say("Shift+R to restart with it");
 		break;
 	case SET_SHOW:
 		cfg.show = (cfg.show + d + SHOW_COUNT) % SHOW_COUNT;
@@ -2264,6 +2361,16 @@ static void key(int k, int mods)
 			key_edit = 2;
 			break;
 		}
+		if (set_row == SET_CLEAR && (k == K_ENTER || k == K_RIGHT)) {
+			if (!clear_armed) {
+				clear_armed = 1;
+			} else {
+				clear_armed = 0;
+				cache_clear_now();
+			}
+			break;
+		}
+		clear_armed = 0;
 		if (set_row == SET_LOLKEY && k == K_ENTER) {
 			key_n = snprintf(key_buf, sizeof(key_buf), "%s", cfg.lol_key);
 			key_edit = 1;
@@ -2318,6 +2425,9 @@ void app_init(void)
 	if (!sorted)
 		app_message("PicoRadar", "Out of memory", "Lower max_aircraft in /PICORADAR/PICORADAR.CFG");
 	nmaps = maps_scan(maps, MAPS_MAX);
+	cache_doing = "Checking the map cache";
+	cache_tiles = cache_count(cache_progress);
+	cache_check();	/* over the limit (it may have been lowered): trim now */
 	/* CARTO's DARK and LIGHT went (they want a key): back to the default */
 	if (!strcmp(cfg.map, "DARK") || !strcmp(cfg.map, "LIGHT")) {
 		snprintf(cfg.map, sizeof(cfg.map), "OSM");

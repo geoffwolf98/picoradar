@@ -57,7 +57,11 @@ void plat_fclose(void *f);
 void *plat_wopen(const char *path);
 int plat_wwrite(void *f, const void *buf, uint32_t n);	/* 0 ok */
 int plat_wclose(void *f);				/* 0 ok */
-int plat_remove(const char *path);
+int plat_remove(const char *path);	/* a file or an empty folder */
+/* walking a folder: entries one by one (name up to 31 characters) */
+void *plat_opendir(const char *path);
+int plat_readdir(void *d, char *name, int *is_dir);	/* 1: got one, 0: no more */
+void plat_closedir(void *d);
 /* names of the folders in path (up to 15 characters each) */
 int plat_list_dirs(const char *path, char names[][16], int max);
 

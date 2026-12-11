@@ -320,6 +320,39 @@ void plat_fclose(void *fp)
 	free(p);
 }
 
+void *plat_opendir(const char *path)
+{
+	DIR *d;
+	if (!card_ok)
+		return NULL;
+	d = malloc(sizeof(*d));
+	if (d && f_opendir(d, path) != FR_OK) {
+		free(d);
+		d = NULL;
+	}
+	return d;
+}
+
+int plat_readdir(void *d, char *name, int *is_dir)
+{
+	FILINFO fi;
+	for (;;) {
+		if (f_readdir(d, &fi) != FR_OK || !fi.fname[0])
+			return 0;
+		if (fi.fname[0] == '.')
+			continue;
+		snprintf(name, 32, "%s", fi.fname);
+		*is_dir = (fi.fattrib & AM_DIR) != 0;
+		return 1;
+	}
+}
+
+void plat_closedir(void *d)
+{
+	f_closedir(d);
+	free(d);
+}
+
 int plat_list_dirs(const char *path, char names[][16], int max)
 {
 	DIR d;

@@ -9,6 +9,19 @@ Aircraft are drawn over a live map (satellite, topographic, street or dark),
 or on a green CRT radar screen with a sweeping beam. There's a list view and a
 detail page showing each flight's route.
 
+## New in 0.6.1
+
+* **Map cache limit** (Settings): none, 250 MB, 500 MB, 1 GB (default),
+  2 GB or 4 GB, with how much is in use. Every tile is 128 KB, so it is
+  counted once at start-up and kept up to date as tiles arrive. Over the
+  limit, the tiles farthest from home go first (measured to the nearest
+  edge of each tile, so a low-zoom tile covering home stays) until the
+  cache is at 80% of the limit. Lowering the limit trims straight away.
+* **Clear map cache** (Settings): Enter, then Enter again to confirm.
+* The Settings page scrolls (it has 18 rows now). Messages on the Settings,
+  list and detail pages show over the bottom hint line, so they never cover
+  the row being changed; settings that need a restart say so in their row.
+
 ## New in 0.6.0
 
 * Renamed **PicoRadar** (from PicoFlight, which clashed with another
@@ -190,7 +203,7 @@ FatFs and font code come from simimod / PicoWikiGuide (same author); the LCD's
 
 ```sh
 cd ~/CLAUDE/pico
-tar xzf picoradar-0.6.0.tar.gz            # unpacks to picoradar/
+tar xzf picoradar-0.6.1.tar.gz            # unpacks to picoradar/
 cd picoradar
 export PICO_SDK_PATH=~/CLAUDE/pico/sdk-pico
 cmake -S pico -B build-pico                # PICO_BOARD defaults to pico2_w
@@ -217,7 +230,8 @@ make pf_host         # runs the app with canned replies and saves screenshots
 /PICORADAR/PICORADAR.CFG      settings (the app keeps it up to date)
 /PICORADAR/MAPS/TOPO/       INFO.TXT and Z6.PFT ... Z13.PFT, one pack per zoom level
 /PICORADAR/MAPS/SAT/        another map set, and so on
-/PICORADAR/CACHE/<MAP>/z/x/y.565   tiles downloaded on the device (128 KB each; delete freely)
+/PICORADAR/CACHE/<MAP>/z/x/y.565   tiles downloaded on the device (128 KB each; kept under
+                          the Settings limit; delete freely)
 ```
 
 `country=` sets the Wi-Fi regulatory domain. Without it the radio uses the
@@ -335,4 +349,3 @@ to magenta above 40,000 ft). Grey is on the ground; red is a 7500 / 7600 /
   TLS connection (a JPEG tile over 72 KB is skipped). Settings shows free RAM.
 * Paths start when PicoRadar first sees an aircraft; there is no history
   from before that.
-* The tile cache has no size limit yet.

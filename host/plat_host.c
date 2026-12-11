@@ -166,6 +166,41 @@ int plat_remove(const char *path)
 	return remove(p);
 }
 
+typedef struct hdir { DIR *d; char path[512]; } hdir_t;
+void *plat_opendir(const char *path)
+{
+	hdir_t *h = calloc(1, sizeof(*h));
+	real(path, h->path, sizeof(h->path));
+	h->d = opendir(h->path);
+	if (!h->d) {
+		free(h);
+		return NULL;
+	}
+	return h;
+}
+int plat_readdir(void *v, char *name, int *is_dir)
+{
+	hdir_t *h = v;
+	struct dirent *de;
+	while ((de = readdir(h->d))) {
+		char q[1024];
+		struct stat st;
+		if (de->d_name[0] == '.')
+			continue;
+		snprintf(name, 32, "%s", de->d_name);
+		snprintf(q, sizeof(q), "%s/%s", h->path, de->d_name);
+		*is_dir = !stat(q, &st) && S_ISDIR(st.st_mode);
+		return 1;
+	}
+	return 0;
+}
+void plat_closedir(void *v)
+{
+	hdir_t *h = v;
+	closedir(h->d);
+	free(h);
+}
+
 int plat_list_dirs(const char *path, char names[][16], int max)
 {
 	char p[512];

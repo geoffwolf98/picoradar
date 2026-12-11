@@ -1,6 +1,6 @@
 # PicoRadar - PC side: the test harness and tests (the firmware: see pico/CMakeLists.txt)
 CFLAGS = -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation -Wno-misleading-indentation
-SRC = src/app.c src/kinds.c src/adsb.c src/json.c src/geo.c src/fb.c src/tiles.c src/tiledec.c src/font.c src/inflate.c src/gfx.c fonts/fonts.c \
+SRC = src/app.c src/cache.c src/kinds.c src/adsb.c src/json.c src/geo.c src/fb.c src/tiles.c src/tiledec.c src/font.c src/inflate.c src/gfx.c fonts/fonts.c \
       third_party/pngle/pngle.c third_party/pngle/miniz.c third_party/tjpgd/tjpgd.c
 
 all: pf_host test_parse test_http
