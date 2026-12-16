@@ -14,17 +14,17 @@ waits between downloads and keeps a cache so nothing is fetched twice).
 
 Examples
     # topographic map, 120 km around home, zoom 6-11
-    python3 tools/pfmaps.py --source topo --lat 51.1124 --lon -0.1831 \
+    python3 tools/pfmaps.py --source topo --lat 51.1537 --lon -0.1821 \
         --radius-km 120 --zooms 6-11 --card ~/CLAUDE/pico/picoradar-card
     # add closer detail (zoom 12-13) for 30 km around home to the same set
-    python3 tools/pfmaps.py --source topo --lat 51.1124 --lon -0.1831 \
+    python3 tools/pfmaps.py --source topo --lat 51.1537 --lon -0.1821 \
         --radius-km 30 --zooms 12-13 --card ~/CLAUDE/pico/picoradar-card
     # satellite
-    python3 tools/pfmaps.py --source satellite --lat 51.1124 --lon -0.1831 \
+    python3 tools/pfmaps.py --source satellite --lat 51.1537 --lon -0.1821 \
         --radius-km 60 --zooms 7-12 --card ~/CLAUDE/pico/picoradar-card
     # tiles you already have, as DIR/z/x/y.png (or .jpg)
     python3 tools/pfmaps.py --from-dir ~/tiles --set MYMAP --name "My map" \
-        --lat 51.11 --lon -0.18 --radius-km 50 --zooms 8-12 --card ...
+        --lat 51.15 --lon -0.18 --radius-km 50 --zooms 8-12 --card ...
 
 Licence: 0BSD (see COPYING).
 """

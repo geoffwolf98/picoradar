@@ -17,6 +17,13 @@ Pico 2 W: Wi-Fi, HTTPS, the live maps, the radar screen, aircraft and ships.
 * First release marked as running on a PicoCalc (everything from 0.7.x).
 * The ships layer from 0.7.0 to 0.7.9: AIS ships from Open Waters, ship list,
   wakes, sizes, the aircraft and ship switches (Q and W).
+* A fresh card needs only `/config_ftp.conf` (Wi-Fi). With no
+  `PICORADAR.CFG`, PicoRadar starts with aircraft on and home at
+  **Gatwick** (51.1537, -0.1821), tries a Wi-Fi location fix once and moves
+  home there if it works, then writes `PICORADAR.CFG` itself. G sets your
+  own home (postcode, Wi-Fi, IP, or typed). The Gatwick default isn't saved,
+  so the Wi-Fi fix is tried again on the next start until a home is set.
+* The examples now use Gatwick (postcode RH6 0NP).
 
 ## New in 0.7.9
 
@@ -313,8 +320,9 @@ make pf_host         # runs the app with canned replies and saves screenshots
 ## The SD card
 
 ```
-/config_ftp.conf          ssid=, password=, country=GB   (already there if you use PicoC64 / simimod FTP)
-/PICORADAR/PICORADAR.CFG      settings (the app keeps it up to date)
+/config_ftp.conf          ssid=, password=, country=GB   (the only file you must supply;
+                          already there if you use PicoC64 / simimod FTP)
+/PICORADAR/PICORADAR.CFG      settings (made and kept up to date by the app)
 /PICORADAR/MAPS/TOPO/       INFO.TXT and Z6.PFT ... Z13.PFT, one pack per zoom level
 /PICORADAR/MAPS/SAT/        another map set, and so on
 /PICORADAR/CACHE/<MAP>/z/x/y.565   tiles downloaded on the device (128 KB each; kept under
@@ -347,13 +355,13 @@ only fetches what's new.
 ```sh
 cd ~/CLAUDE/pico/picoradar
 # OS-style topographic map, 120 km around home, zoom 6-11 (about 500 tiles)
-python3 tools/pfmaps.py --source topo --lat 51.1124 --lon -0.1831 \
+python3 tools/pfmaps.py --source topo --lat 51.1537 --lon -0.1821 \
     --radius-km 120 --zooms 6-11 --card ~/CLAUDE/pico/picoradar-card
 # street-level detail close to home, added to the same set
-python3 tools/pfmaps.py --source topo --lat 51.1124 --lon -0.1831 \
+python3 tools/pfmaps.py --source topo --lat 51.1537 --lon -0.1821 \
     --radius-km 25 --zooms 12-13 --card ~/CLAUDE/pico/picoradar-card
 # satellite, darkened a little so the aircraft stand out
-python3 tools/pfmaps.py --source satellite --lat 51.1124 --lon -0.1831 \
+python3 tools/pfmaps.py --source satellite --lat 51.1537 --lon -0.1821 \
     --radius-km 60 --zooms 7-12 --dim 0.8 --card ~/CLAUDE/pico/picoradar-card
 ```
 

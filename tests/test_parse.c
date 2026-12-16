@@ -112,8 +112,8 @@ int main(void)
 			fclose(f);
 		js[n] = 0;
 		CHECK(n > 100 && ships_init(&st) == 0);
-		st.home_lat = 51.1124;
-		st.home_lon = -0.1831;
+		st.home_lat = 51.1537;
+		st.home_lon = -0.1821;
 		for (int step = 1; step <= 4096; step *= 64) {
 			ships_begin(&sp, &st);
 			for (int i = 0; i < n; i += step)

@@ -103,11 +103,22 @@ static void kv(const char *txt, const char *key, char *out, int max)
 	}
 }
 
-static void cfg_load(void)
+/* home until one is set: Gatwick (London Gatwick airport, a busy sky) */
+#define DEF_LAT 51.1537
+#define DEF_LON -0.1821
+static int home_default;	/* home is still the Gatwick default: a Wi-Fi fix may replace it */
+
+/* 1 if PICORADAR.CFG was there */
+static int cfg_load(void)
 {
 	static char t[2048];
 	char v[64];
 	memset(&cfg, 0, sizeof(cfg));
+	cfg.lat = DEF_LAT;
+	cfg.lon = DEF_LON;
+	cfg.have_home = 1;
+	home_default = 1;
+	snprintf(cfg.home_how, sizeof(cfg.home_how), "Gatwick");
 	cfg.source = SRC_ADSBFI;	/* airplanes.live has been feeders only since August 2026 */
 	cfg.radius = 50;
 	cfg.zoom = 9;
@@ -124,7 +135,7 @@ static void cfg_load(void)
 		kv(t, "country", cfg.country, sizeof(cfg.country));
 	}
 	if (plat_read_file(CFG_PATH, t, sizeof(t)) <= 0)
-		return;
+		return 0;	/* no file: the defaults above, aircraft on */
 	kv(t, "lat", v, sizeof(v));
 	if (v[0]) {
 		char w[32];
@@ -133,9 +144,11 @@ static void cfg_load(void)
 			cfg.lat = atof(v);
 			cfg.lon = atof(w);
 			cfg.have_home = 1;
+			home_default = 0;
 		}
 	}
-	kv(t, "home_from", cfg.home_how, sizeof(cfg.home_how));
+	if (!home_default)
+		kv(t, "home_from", cfg.home_how, sizeof(cfg.home_how));
 	kv(t, "local_url", cfg.local_url, sizeof(cfg.local_url));
 	kv(t, "adsblol_key", cfg.lol_key, sizeof(cfg.lol_key));
 	kv(t, "source", v, sizeof(v));
@@ -214,6 +227,7 @@ static void cfg_load(void)
 		snprintf(cfg.country, sizeof(cfg.country), "%s", v);
 	if (cfg.source == SRC_LOCAL && !cfg.local_url[0])
 		cfg.source = SRC_ADSBFI;
+	return 1;
 }
 
 /* Shift+H: home at the screen centre for now (not saved); H: back */
@@ -231,7 +245,7 @@ static void cfg_save(void)
 	int n = 0;
 	n += snprintf(t + n, sizeof(t) - n,
 		      "# PicoRadar settings (the app rewrites this file)\n");
-	if (temp_home ? real_have : cfg.have_home)
+	if ((temp_home ? real_have : cfg.have_home) && !home_default)	/* the Gatwick default isn't saved */
 		n += snprintf(t + n, sizeof(t) - n, "lat=%.5f\nlon=%.5f\nhome_from=%s\n",
 			      temp_home ? real_lat : cfg.lat, temp_home ? real_lon : cfg.lon,
 			      (temp_home ? real_how : cfg.home_how)[0] ? (temp_home ? real_how : cfg.home_how) : "manual");
@@ -1841,7 +1855,7 @@ static void draw_locate(void)
 		int x = fb_text(12, 108, FONT_TEXT, edit, C_WHITE);
 		if ((plat_ms() / 500) & 1)
 			fb_vline(x + 1, 94, 16, C_YELLOW);
-		fb_text(8, 136, FONT_SMALL, "e.g.  51.1124, -0.1831   or   RH10 1AB", C_GREY);
+		fb_text(8, 136, FONT_SMALL, "e.g.  51.1537, -0.1821   or   RH6 0NP", C_GREY);
 		fb_text(8, 150, FONT_SMALL, "Enter: set   Esc: back", C_GREY);
 	} else {
 		static const char *const items[] = {
@@ -2083,6 +2097,7 @@ static void place(const char *path_iata, const char *path_name, const char *path
 static void set_home(double lat, double lon, const char *how)
 {
 	temp_home = 0;
+	home_default = 0;
 	cfg.lat = lat;
 	cfg.lon = lon;
 	if (!cfg.have_home && cfg.zoom < 9)
@@ -2327,7 +2342,7 @@ static void ip_locate(void)
 		loc_state = 0;
 }
 
-/* "51.11, -0.18", "51.11 -0.18" or a UK postcode */
+/* "51.15, -0.18", "51.15 -0.18" or a UK postcode */
 static void locate_typed(void)
 {
 	double la, lo;
@@ -3007,7 +3022,8 @@ static void key(int k, int mods)
 
 void app_init(void)
 {
-	cfg_load();
+	if (!cfg_load())
+		cfg_changed();	/* no settings file: write one (aircraft on, home Gatwick until set) */
 	if (adsb_init(&tab, cfg.max_ac) == 0)
 		sorted = malloc(sizeof(int) * (size_t)tab.max);
 	if (!sorted)
@@ -3042,6 +3058,8 @@ void app_init(void)
 	if (!cfg.have_home) {
 		screen = S_LOCATE;
 		snprintf(loc_msg, sizeof(loc_msg), "No home yet: choose 1-4");
+	} else if (home_default) {
+		say("Home: Gatwick for now (G to set yours)");
 	}
 	dirty = 1;
 }
@@ -3068,9 +3086,9 @@ void app_step(void)
 
 	if (net_state() == NET_UP && job == J_NONE && !loc_state) {
 		/* first start without a home: try a Wi-Fi fix once */
-		if (!cfg.have_home && !auto_located) {
+		if ((!cfg.have_home || (home_default && !temp_home)) && !auto_located) {
 			auto_located = 1;
-			wifi_locate_start();
+			wifi_locate_start();	/* a fix replaces the Gatwick default; if not, Gatwick stays */
 		} else if (screen == S_DETAIL && det.route_state == 0 && det.cs[0]) {
 			fetch_route();
 		} else if (screen == S_DETAIL && det.info_state == 0 && !(det.hex >> 24)) {
