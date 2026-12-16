@@ -36,7 +36,7 @@ void plat_restart(void);
 void plat_loader_menu(void);		/* back to the UF2 loader's menu */
 uint32_t plat_free_mem(void);
 uint32_t plat_cpu_mhz(void);
-/* the radar's ping, sound 1..4: 0 started, 1 skipped (one still sounding) */
+/* the radar's ping, sound 1..4; one still sounding is cut short for it */
 int plat_ping(int which);
 int plat_sound_busy(void);		/* the clock it is running at */
 

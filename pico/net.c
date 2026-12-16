@@ -24,7 +24,8 @@
 #include "plat.h"
 
 #define HTTP_TIMEOUT_MS 25000
-#define UA "PicoRadar/0.6.1 (PicoCalc)"
+#include "../src/app.h"
+#define UA "PicoRadar/" PF_VERSION " (+https://github.com/geoffwolf98/picoradar)"
 
 /* ------------------------------------------------------------------ */
 /* Wi-Fi */
@@ -182,7 +183,7 @@ static struct {
 	int req_len, req_sent;
 	struct altcp_pcb *pcb;
 	ip_addr_t addr;
-	uint32_t started;
+	uint32_t started, last_rx;
 	http_sink_fn sink;
 	void *arg;
 	char head[1024];
@@ -386,6 +387,7 @@ static err_t on_recv(void *arg, struct altcp_pcb *pcb, struct pbuf *p, err_t err
 			fail(h.phase == P_HEAD ? "closed with no reply" : "reply cut short");
 		return ERR_OK;
 	}
+	h.last_rx = now_ms();	/* data still coming: not timed out */
 	if (err != ERR_OK) {
 		pbuf_free(p);
 		return err;
@@ -596,9 +598,13 @@ int http_poll(void)
 		start_lookup();
 		return HTTP_BUSY;
 	}
-	if ((h.phase == P_DNS || h.phase == P_CONNECT || h.phase == P_HEAD || h.phase == P_BODY) &&
+	/* until the reply starts: 25 s in all; then as long as data keeps
+	 * coming (a big reply on a slow link), up to 2 minutes */
+	if ((h.phase == P_DNS || h.phase == P_CONNECT || h.phase == P_HEAD) &&
 	    now_ms() - h.started > HTTP_TIMEOUT_MS)
 		fail(h.phase == P_CONNECT ? "connect timed out" : "timed out");
+	if (h.phase == P_BODY && (now_ms() - h.last_rx > HTTP_TIMEOUT_MS || now_ms() - h.started > 120000))
+		fail("timed out");
 	if (h.phase == P_DONE || h.phase == P_FAIL) {
 		int r = h.phase == P_DONE ? HTTP_DONE : HTTP_FAIL;
 		if (r != HTTP_DONE || !h.keep || h.server_close || h.body_mode == B_CLOSE || c.dead)

@@ -4,10 +4,98 @@
 `/PICOFLT` folder on the card to `/PICORADAR`, and `PFLIGHT.CFG` to
 `PICORADAR.CFG`, so settings, map packs and the tile cache carry over.)
 
-A live flight tracker for the ClockworkPi **PicoCalc** with a **Raspberry Pi Pico 2 W**.
-Aircraft are drawn over a live map (satellite, topographic, street or dark),
-or on a green CRT radar screen with a sweeping beam. There's a list view and a
-detail page showing each flight's route.
+A live flight and ship tracker for the ClockworkPi **PicoCalc** with a **Raspberry Pi Pico 2 W**.
+Aircraft (and, if you switch them on, ships) are drawn over a live map (satellite,
+topographic, street or dark), or on a green CRT radar screen with a sweeping beam.
+There's a list view and a detail page showing each flight's route.
+
+**Runs on real hardware:** PicoRadar has been running on a PicoCalc with a
+Pico 2 W: Wi-Fi, HTTPS, the live maps, the radar screen, aircraft and ships.
+
+## New in 0.8.0
+
+* First release marked as running on a PicoCalc (everything from 0.7.x).
+* The ships layer from 0.7.0 to 0.7.9: AIS ships from Open Waters, ship list,
+  wakes, sizes, the aircraft and ship switches (Q and W).
+
+## New in 0.7.9
+
+* Ships point along their course when under way (2 kt or more), so icon and
+  wake agree; heading (where the bow points) is used when slow.
+* The feed merges several receiver networks and one can lag another: an
+  older report no longer moves a ship (and its wake) backwards.
+* Icons are sized by length (under 25 m smaller; 100 m+ and 250 m+ larger);
+  the ship page shows "Size: 183 m (large) class A" (A: big commercial
+  transponders, B: small craft).
+
+## New in 0.7.8
+
+* Ships leave wakes: a line in the ship's colour showing where it has been,
+  a point per update (every 30 or 60 s) once it has moved 50 m, up to 32
+  points (about 16 to 30 minutes). Up to 64 moving ships have one, nearest
+  first. They follow the same Paths setting (P) as aircraft: all, selected
+  only, off.
+
+## New in 0.7.7
+
+* An aircraft switch: **Q** (beside W for ships) or the "Aircraft" setting.
+  Off means aircraft are not fetched at all (no polling) and not shown, so you
+  can watch ships alone; Tab then steps through ships. Ships off (W) likewise
+  stops ship requests.
+
+## New in 0.7.6
+
+* Shift+H (temporary home), H (back) and setting a new home re-measure the
+  ships at once, so the ship list is nearest-first from the new home straight
+  away (before, until the next ship update, it still went by the old one).
+
+## New in 0.7.5 (and 0.7.4)
+
+* A ship list: **Shift+L** (or L with a ship selected), and **Tab** in either
+  list swaps between aircraft and ships. Nearest first, with name, type,
+  speed (or moored / at anchor) and distance; Enter opens the ship page,
+  M shows it on the map.
+* With a ship selected, Tab (and radar Shift+Left/Right) step through ships;
+  with an aircraft or nothing selected they step through aircraft. B always
+  steps through ships.
+
+## New in 0.7.3
+
+* Ship requests ask for ships heard in the last 15 minutes (an hour was still
+  280 KB around the Solent), and "all" updates every 60 s rather than 30 s.
+
+## New in 0.7.2
+
+* Ships now appear: the area request asks only for ships heard in the last hour
+  (the service's default of 7 days gave half a megabyte around the Solent, too
+  slow for the Pico), and "moving only" lets the server leave the rest out.
+* A big reply no longer times out while data is still arriving.
+* The Ships setting row shows how many were found, or why the update failed;
+  the top bar shows "12 sh" (or "sh?").
+
+## New in 0.7.0: ships
+
+* **Ships at sea**, from AIS via [Open Waters AIS](https://ais.openwaters.io)
+  (free, no account). Switch them on with **W** or the "Ships" setting:
+  off (the default), moving only, or all (the feed also holds boats moored for days).
+* Fetched every 30 s for the same radius as the aircraft (the anonymous limit is
+  20 area requests a minute, so this is well inside it).
+* Map: a hull pointing along its heading, coloured by type: cargo green, tanker red,
+  passenger blue, fishing salmon, tugs/pilots/dredgers cyan, sailing and leisure
+  magenta, high-speed craft yellow, military khaki, others grey. Moored or
+  anchored ships are dots. Names show from zoom 11 with labels on "all".
+* Radar: ships are **square blips** (aircraft are round), and they ping too.
+* **B** steps through ships, nearest first (Shift+B back); **Enter** opens a ship
+  page: name, type, status (under way, anchored, moored, fishing...), destination,
+  ETA, speed, course, heading, length, flag, MMSI and callsign. Esc clears it.
+* The User-Agent now names the project page, as Open Waters asks.
+
+## New in 0.6.2
+
+* Radar ping: each blip now pings as it lights. A new ping cuts off one
+  still sounding (fading it out over 2 ms, so no click) instead of being
+  skipped, so the sound always matches the blip. Still one ping a frame
+  when the beam passes several aircraft at once.
 
 ## New in 0.6.1
 
@@ -34,8 +122,7 @@ detail page showing each flight's route.
 * **Radar ping** (Settings): off, classic, deep sonar, submarine, short blip.
   Each aircraft pings as the beam passes it, in radar view only (the map
   stays quiet), and only aircraft shown (the Show filter) and on the scope.
-  While a ping is still sounding, further hits are skipped, so it never
-  piles up: the longer sounds ping less often. Changing the setting plays
+  (From 0.6.2 a new hit cuts off a ping still sounding.) Changing the setting plays
   the sound once so you can hear it.
 * The sound is made on the fly in a 16 kHz timer interrupt and played on
   the PicoCalc's speakers by PWM (GP26 / GP27, as simimod does); an echo is
@@ -203,7 +290,7 @@ FatFs and font code come from simimod / PicoWikiGuide (same author); the LCD's
 
 ```sh
 cd ~/CLAUDE/pico
-tar xzf picoradar-0.6.1.tar.gz            # unpacks to picoradar/
+tar xzf picoradar-0.8.0.tar.gz            # unpacks to picoradar/
 cd picoradar
 export PICO_SDK_PATH=~/CLAUDE/pico/sdk-pico
 cmake -S pico -B build-pico                # PICO_BOARD defaults to pico2_w
@@ -289,12 +376,16 @@ a tile twice.
 |---|---|
 | Arrows | move the map |
 | + / - | zoom |
-| Tab, Shift+Tab | next / previous aircraft (nearest first) |
+| Tab, Shift+Tab | next / previous aircraft (nearest first); ships if a ship is selected |
 | Enter | details: route, type, owner, altitude, speed, distance |
 | Esc | clear the selection |
 | F | follow the selected aircraft |
 | H | back to home |
+| Q | aircraft on / off (off: not fetched at all) |
+| W | ships: off, moving only, all (off: not fetched) |
+| B, Shift+B | next / previous ship (nearest first); Enter: ship page |
 | L | list of aircraft by distance (M there: show it on the map) |
+| Shift+L | list of ships by distance (Tab in a list: aircraft / ships) |
 | G | home position: type lat,lon or a UK postcode, Wi-Fi scan, IP, map centre |
 | S | settings: source, radius, map, labels, rings, units, update rate |
 | M | next map set |
@@ -328,17 +419,17 @@ to magenta above 40,000 ft). Grey is on the ground; red is a 7500 / 7600 /
   fast seek for the big pack files, power).
 * The app runs on a 24 KB stack in main RAM: the TLS handshake needs more
   than the 4 KB the SDK gives core 0.
+* `src/ships.c` streams the Open Waters GeoJSON one feature at a time
+  (about 3 KB buffered), keeping up to 300 ships, nearest first.
 * One request at a time: an aircraft update every 8 s from the internet feeds
   (3 s from a local receiver), with route and detail lookups fitted in
   between when the detail page is open.
 
 ## Known limits
 
-* **Not yet run on a PicoCalc.** It compiles and the parsers, HTTP handling
-  and screens are tested on a PC, but the Wi-Fi, TLS and LCD code paths
-  are only checked on real hardware. Things to watch on first run:
-  colours (if red and blue are swapped, the LCD's BGR bit needs flipping),
-  TLS handshakes (Settings shows free RAM), and map drawing speed.
+* Running on a PicoCalc at the default 150 MHz. The 200 MHz setting and very
+  large aircraft counts (800) are still to be checked on the device (see
+  TODO.md).
 * TLS encrypts but does not check the server's certificate (no root
   certificates built in yet).
 * A new TLS connection is made for each request (about 1 to 2 s on the

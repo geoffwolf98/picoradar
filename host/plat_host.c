@@ -42,8 +42,10 @@ int plat_sound_busy(void) { return now_ms < ping_until; }
 int plat_ping(int which)
 {
 	static const int ms[] = { 0, 380, 920, 1160, 120 };	/* each with its echo */
-	if (plat_sound_busy() || which < 1 || which > 4)
+	if (which < 1 || which > 4)
 		return 1;
+	if (plat_sound_busy())
+		printf("  (cuts the last one short)\n");
 	ping_until = now_ms + (uint32_t)ms[which];
 	printf("PING %d at %u ms\n", which, (unsigned)now_ms);
 	return 0;
@@ -280,7 +282,18 @@ int http_begin(const char *url, const char *post, http_sink_fn sink, void *arg)
 		fx = "ip.json";
 	else if (strstr(url, "postcodes.io"))
 		fx = "postcode.json";
+	else if (strstr(url, "openwaters.io"))
+		fx = "ships.json";
 	snprintf(p, sizeof(p), "%s/%s", fixdir, fx);
+	if (!strcmp(fx, "ships.json")) {	/* ships moving, if there is a sequence */
+		static int sth;
+		char q[512];
+		snprintf(q, sizeof(q), "%s/shipseq/ships_%d.json", fixdir, sth);
+		if (!access(q, R_OK)) {
+			snprintf(p, sizeof(p), "%s", q);
+			sth++;
+		}
+	}
 	if (!strcmp(fx, "ac.json")) {	/* a moving sequence, if there is one */
 		static int nth;
 		char q[512];
@@ -294,6 +307,8 @@ int http_begin(const char *url, const char *post, http_sink_fn sink, void *arg)
 	body = NULL;
 	f = fopen(p, "rb");
 	hstatus = f ? 200 : 404;
+	if (getenv("PF_SHIPS_STATUS") && !strcmp(fx, "ships.json"))
+		hstatus = atoi(getenv("PF_SHIPS_STATUS"));
 	if (getenv("PF_TEST_429") && !strcmp(fx, "ac.json"))
 		hstatus = 429;
 	if (strstr(url, "airplanes.live"))

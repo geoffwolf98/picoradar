@@ -23,6 +23,7 @@
 #include "tiledec.h"
 #include "kinds.h"
 #include "cache.h"
+#include "ships.h"
 
 #define CFG_PATH  "/PICORADAR/PICORADAR.CFG"
 #define WIFI_PATH "/config_ftp.conf"	/* shared with PicoCalc_FTP, simimod, PicoC64 */
@@ -62,6 +63,8 @@ static struct cfg {
 	int colour;		/* 0 by altitude, 1 by kind */
 	int ping;		/* radar ping: 0 off, 1 classic, 2 deep sonar, 3 submarine, 4 blip */
 	int cache_mb;		/* map cache limit, 0: none */
+	int ships;		/* AIS ships: 0 off, 1 moving only, 2 all */
+	int aircraft;		/* 0: aircraft off (not fetched, not shown) */
 	int max_ac;		/* aircraft table size (from the next start) */
 	int clock;		/* CPU MHz, 150 or 200 (from the next start) */
 	int show;		/* SHOW_ */
@@ -110,6 +113,7 @@ static void cfg_load(void)
 	cfg.zoom = 9;
 	cfg.rings = 1;
 	cfg.max_ac = 400;
+	cfg.aircraft = 1;
 	cfg.cache_mb = 1000;
 	cfg.clock = 150;
 	cfg.sweep = 4;
@@ -159,6 +163,11 @@ static void cfg_load(void)
 	for (int i = 0; i < 3; i++)
 		if (!strcmp(v, label_name[i]))
 			cfg.paths = i;
+	kv(t, "aircraft", v, sizeof(v));
+	if (!strcmp(v, "off"))
+		cfg.aircraft = 0;
+	kv(t, "ships", v, sizeof(v));
+	cfg.ships = !strcmp(v, "moving") ? 1 : !strcmp(v, "all") ? 2 : 0;
 	kv(t, "cache_mb", v, sizeof(v));
 	if (v[0])
 		cfg.cache_mb = atoi(v) < 0 ? 0 : atoi(v);
@@ -238,7 +247,9 @@ static void cfg_save(void)
 		      cfg.view == VIEW_RADAR ? "radar" : "map", cfg.sweep,
 		      label_name[cfg.paths]);
 	n += snprintf(t + n, sizeof(t) - n, "max_aircraft=%d\ncpu_mhz=%d\n", cfg.max_ac, cfg.clock);
-	n += snprintf(t + n, sizeof(t) - n, "ping=%s\ncache_mb=%d\n", ping_name[cfg.ping], cfg.cache_mb);
+	n += snprintf(t + n, sizeof(t) - n, "ping=%s\ncache_mb=%d\naircraft=%s\nships=%s\n", ping_name[cfg.ping], cfg.cache_mb,
+		      cfg.aircraft ? "on" : "off",
+		      cfg.ships == 1 ? "moving" : cfg.ships == 2 ? "all" : "off");
 	n += snprintf(t + n, sizeof(t) - n, "colour=%s\nshow=%s\nshow_airline=%s\n",
 		      cfg.colour ? "kind" : "altitude", show_key[cfg.show], cfg.show_al);
 	n += snprintf(t + n, sizeof(t) - n,
@@ -258,13 +269,19 @@ static void cfg_changed(void)
 /* ------------------------------------------------------------------ */
 /* state */
 
-enum { S_MAP, S_LIST, S_DETAIL, S_LOCATE, S_SETTINGS, S_HELP };
+enum { S_MAP, S_LIST, S_DETAIL, S_LOCATE, S_SETTINGS, S_HELP, S_SHIP };
 static int screen = S_MAP;
 
 static ac_table_t tab;
 static adsb_parser_t parser;
 static int *sorted, nsorted;		/* tab.max of them */
 static uint32_t sel_hex;		/* 0: none */
+static ship_table_t ships;
+static ship_parser_t sparser;
+static uint32_t sel_ship;		/* MMSI of the selected ship, 0: none */
+static uint32_t ships_fetch, ships_ok;
+static char ships_err[48];		/* why the last ship update failed, "" if it worked */
+static int ships_got = -1;		/* ships in the last good update, -1: none yet */
 static int follow;
 
 static mapset_t maps[MAPS_MAX];
@@ -276,7 +293,7 @@ static char toast[64];
 static uint32_t toast_until;
 
 /* network jobs: one at a time */
-enum { J_NONE, J_AC, J_ROUTE, J_INFO, J_BEACON, J_IP, J_POSTCODE, J_TILE };
+enum { J_NONE, J_AC, J_ROUTE, J_INFO, J_BEACON, J_IP, J_POSTCODE, J_TILE, J_SHIPS };
 static struct { int z; long x, y; } tj;	/* the tile being fetched */
 static char tile_err[48];
 static uint32_t tile_err_at;
@@ -309,6 +326,7 @@ static int edit_n;
 
 static int set_row;		/* settings screen */
 static int list_top, list_sel;
+static int list_ships;		/* the list shows ships, not aircraft */
 
 static void say(const char *s)
 {
@@ -406,11 +424,38 @@ static ac_t *selected(void)
 	return sel_hex ? adsb_find(&tab, sel_hex) : NULL;
 }
 
+static ship_t *sel_ship_p(void)
+{
+	return sel_ship && ships.s ? ships_find(&ships, sel_ship) : NULL;
+}
+
+static int ship_visible(const ship_t *s)
+{
+	return cfg.ships == 2 || (cfg.ships == 1 && ships_moving(s));
+}
+
+static uint16_t ship_colour(const ship_t *s)
+{
+	switch (ship_kind(s)) {
+	case SK_CARGO: return RGB(90, 210, 90);
+	case SK_TANKER: return RGB(235, 70, 70);
+	case SK_PASSENGER: return RGB(70, 130, 255);
+	case SK_FISHING: return RGB(255, 150, 110);
+	case SK_SERVICE: return RGB(0, 215, 215);
+	case SK_LEISURE: return RGB(235, 90, 235);
+	case SK_FAST: return RGB(255, 230, 0);
+	case SK_MILITARY: return RGB(160, 160, 120);
+	default: return RGB(175, 175, 175);
+	}
+}
+
 /* shown with the current "Show" choice? */
 static int ac_visible(const ac_t *a)
 {
 	char code[4];
 	int k;
+	if (!cfg.aircraft)
+		return 0;
 	if (cfg.show == SHOW_ALL)
 		return 1;
 	if (cfg.show == SHOW_AIRLINE)
@@ -503,6 +548,27 @@ static void draw_icon(const ac_t *a, int cx, int cy, uint16_t c, int big)
 	case KIND_HEAVY: shape(ic_jet, 4, cx, cy, track, k + 1, c); break;
 	default: shape(ic_jet, 4, cx, cy, track, k, c); break;
 	}
+}
+
+/* a ship: a hull pointing along its heading (or course); a dot when still */
+static void draw_ship(const ship_t *s, int cx, int cy, uint16_t c, int big)
+{
+	static const int8_t hull[][6] = {
+		{ 0, -8, -3, -2, 3, -2 }, { -3, -2, 3, -2, -3, 6 }, { 3, -2, 3, 6, -3, 6 },
+	};
+	/* under way, point along its course (where it is going, which its wake
+	 * follows); heading (where the bow points) when slow or with no course */
+	int dir = s->cog >= 0 && s->sog10 >= 20 ? s->cog : s->heading >= 0 ? s->heading : s->cog;
+	/* the size says roughly how big it is: small craft, ships, the giants */
+	int k = s->length >= 250 ? 6 : s->length >= 100 ? 5 : s->length > 0 && s->length < 25 ? 3 : 4;
+	if (big && k < 5)
+		k++;
+	if (!ships_moving(s) || dir < 0) {
+		fb_disc(cx, cy, k - 1, C_BLACK);
+		fb_disc(cx, cy, k - 2, c);
+		return;
+	}
+	shape(hull, 3, cx, cy, dir, k, c);
 }
 
 static uint16_t kind_colour(int k)
@@ -650,6 +716,28 @@ static void draw_path(const ac_t *a, int sel)
 	}
 }
 
+/* a ship's wake: its colour, darker toward the oldest end */
+static void draw_wake(const ship_t *sh, int sel)
+{
+	int n = ships_trail_n(&ships, sh->mmsi), px = 0, py = 0, x, y;
+	uint16_t c = ship_colour(sh);
+	for (int i = 0; i <= n && n; i++) {
+		float la, lo;
+		if (i < n)
+			ships_trail(&ships, sh->mmsi, i, &la, &lo);
+		else
+			la = sh->lat, lo = sh->lon;
+		to_screen(la, lo, &x, &y);
+		if (i) {
+			if (sel)
+				fb_line(px + 1, py + 1, x + 1, y + 1, C_BLACK);
+			fb_line(px, py, x, y, c);
+		}
+		px = x;
+		py = y;
+	}
+}
+
 /* colours for the bars: normal, or phosphor green on the radar */
 static uint16_t c_hi = C_YELLOW, c_txt = C_WHITE, c_dim = C_GREY;
 
@@ -668,7 +756,9 @@ static void draw_top_bar(void)
 	case NET_NONET: snprintf(b, sizeof(b), "%s not found", cfg.ssid); break;
 	case NET_FAIL: snprintf(b, sizeof(b), "Wi-Fi failed"); break;
 	default:
-		if (fetch_fail && last_err[0])
+		if (!cfg.aircraft)
+			snprintf(b, sizeof(b), "aircraft off");
+		else if (fetch_fail && last_err[0])
 			snprintf(b, sizeof(b), "%s", last_err);
 		else if (cfg.view == VIEW_MAP && tile_err[0] && now - tile_err_at < 8000)
 			snprintf(b, sizeof(b), "%s", tile_err);
@@ -682,6 +772,13 @@ static void draw_top_bar(void)
 		else
 			snprintf(b, sizeof(b), "%d%s ac  %lus", tab.n, tab.dropped ? "+" : "",
 				 (unsigned long)((now - last_ok) / 1000));
+		if (cfg.ships && !(fetch_fail && last_err[0])) {	/* ships: how many, or "sh?" if failing */
+			size_t l = strlen(b);
+			if (ships_err[0])
+				snprintf(b + l, sizeof(b) - l, "  sh?");
+			else if (ships_got >= 0)
+				snprintf(b + l, sizeof(b) - l, "  %d sh", ships.n);
+		}
 	}
 	fb_text_fit(x + 8, 13, FONT_SMALL, b, (temp_home ? 224 - 12 - fb_text_w(FONT_SMALL, "TEMP") : 218) - x - 8, c_txt);
 	{	/* the scale: centre to edge, the same in both views */
@@ -827,6 +924,7 @@ static void dead_reckon(const ac_t *a, uint32_t now, double *lat, double *lon)
 static void radar_paint(float a0, float a1, uint32_t now)
 {
 	double cla, clo;
+	int pinged = 0;
 	radar_centre(&cla, &clo);
 	for (int i = 0; i < tab.n; i++) {
 		ac_t *a = &tab.ac[i];
@@ -853,11 +951,42 @@ static void radar_paint(float a0, float a1, uint32_t now)
 		a->pms[0] = now;
 		if (a->pn < 3)
 			a->pn++;
-		/* the ping: one at a time (a hit while one sounds makes none) */
-		if (cfg.ping && ac_visible(a) && !plat_sound_busy()) {
+		/* the ping, as the blip lights: it cuts off one still sounding
+		 * (one ping a frame, however many the beam passed) */
+		if (cfg.ping && ac_visible(a) && !pinged) {
 			int x, y;
-			if (radar_xy(la, lo, &x, &y))
+			if (radar_xy(la, lo, &x, &y)) {
 				plat_ping(cfg.ping);
+				pinged = 1;
+			}
+		}
+	}
+	/* ships: slow enough that where they were is where they are */
+	for (int i = 0; cfg.ships && ships.s && i < ships.n; i++) {
+		ship_t *sh = &ships.s[i];
+		float b = (float)geo_bearing(cla, clo, sh->lat, sh->lon), d0 = b - a0;
+		while (d0 < 0)
+			d0 += 360;
+		while (d0 >= 360)
+			d0 -= 360;
+		if (d0 > a1 - a0 + (a1 < a0 ? 360 : 0))
+			continue;
+		if (sh->pn) {
+			memmove(sh->plat + 1, sh->plat, sizeof(float) * 2);
+			memmove(sh->plon + 1, sh->plon, sizeof(float) * 2);
+			memmove(sh->pms + 1, sh->pms, sizeof(uint32_t) * 2);
+		}
+		sh->plat[0] = sh->lat;
+		sh->plon[0] = sh->lon;
+		sh->pms[0] = now;
+		if (sh->pn < 3)
+			sh->pn++;
+		if (cfg.ping && ship_visible(sh) && !pinged) {
+			int x, y;
+			if (radar_xy(sh->lat, sh->lon, &x, &y)) {
+				plat_ping(cfg.ping);
+				pinged = 1;
+			}
 		}
 	}
 }
@@ -975,6 +1104,23 @@ static void draw_radar(void)
 				fb_pixel(x, y, phos(g + 60));
 		}
 	}
+	/* ships: square blips, so they read apart from aircraft */
+	for (int i = 0; cfg.ships && ships.s && i < ships.n; i++) {
+		ship_t *sh = &ships.s[i];
+		int x, y, g;
+		if (!sh->pn || !ship_visible(sh))
+			continue;
+		g = glow(now - sh->pms[0], turn);
+		if (g < 8 || !radar_xy(sh->plat[0], sh->plon[0], &x, &y))
+			continue;
+		if (now - sh->pms[0] < 250)
+			fb_fill(x - 4, y - 4, 9, 9, phos(g / 2));
+		fb_fill(x - 2, y - 2, 5, 5, phos(g));
+		if (cfg.labels == 0 && g >= 60 && cfg.zoom >= 11 && sh->name[0] && box_free(x + 6, y - 9, 60, 11)) {
+			box_add(x + 6, y - 9, 60, 11);
+			fb_text(x + 6, y, FONT_SMALL, sh->name, phos(g * 3 / 4));
+		}
+	}
 	/* labels with their echo */
 	for (int k = 0; k < nsorted && cfg.labels != 2; k++) {
 		ac_t *a = &tab.ac[sorted[k]];
@@ -998,6 +1144,18 @@ static void draw_radar(void)
 		box_add(x, y - 9, 60, 20);
 		fb_text(x, y, FONT_SMALL, ac_name(a), phos(g));
 		fb_text(x, y + 11, FONT_SMALL, l2, phos(g * 3 / 4));
+	}
+	/* the selected ship: a diamond that stays lit */
+	{
+		ship_t *ss = sel_ship_p();
+		int x, y;
+		if (ss && ss->pn && radar_xy(ss->plat[0], ss->plon[0], &x, &y)) {
+			fb_line(x, y - 9, x + 9, y, phos(230));
+			fb_line(x + 9, y, x, y + 9, phos(230));
+			fb_line(x, y + 9, x - 9, y, phos(230));
+			fb_line(x - 9, y, x, y - 9, phos(230));
+			fb_text(x + 12, y + 4, FONT_SMALL, ss->name[0] ? ss->name : "ship", phos(230));
+		}
 	}
 	/* the selected one: a box that stays lit */
 	if (sel && sel->pn) {
@@ -1078,6 +1236,39 @@ static void draw_map(void)
 	}
 	if (sel && sel->has_pos && cfg.paths != 2)
 		draw_path(sel, 1);
+	/* ships under the aircraft */
+	if (cfg.ships && ships.s) {
+		ship_t *ss = sel_ship_p();
+		/* wakes, with the same Paths setting as aircraft */
+		for (int i = 0; i < ships.n && cfg.paths == 0; i++)
+			if (ship_visible(&ships.s[i]) && &ships.s[i] != ss)
+				draw_wake(&ships.s[i], 0);
+		if (ss && cfg.paths != 2)
+			draw_wake(ss, 1);
+		for (int i = 0; i < ships.n; i++) {
+			ship_t *sh = &ships.s[i];
+			int x, y;
+			if (!ship_visible(sh) || sh == ss)
+				continue;
+			to_screen(sh->lat, sh->lon, &x, &y);
+			if (x < -10 || y < -10 || x > SCREEN_W + 10 || y > SCREEN_H + 10)
+				continue;
+			draw_ship(sh, x, y, ship_colour(sh), 0);
+			if (cfg.labels == 0 && cfg.zoom >= 11 && sh->name[0] && box_free(x + 6, y - 5, 60, 11)) {
+				box_add(x + 6, y - 5, 60, 11);
+				fb_text_halo(x + 6, y + 4, FONT_SMALL, sh->name, ship_colour(sh), C_BLACK);
+			}
+		}
+		if (ss) {
+			int x, y;
+			to_screen(ss->lat, ss->lon, &x, &y);
+			fb_rect(x - 10, y - 10, 21, 21, C_BLACK);
+			fb_rect(x - 9, y - 9, 19, 19, C_YELLOW);
+			draw_ship(ss, x, y, ship_colour(ss), 1);
+			if (cfg.labels != 2)
+				fb_text_halo(x + 13, y + 4, FONT_SMALL, ss->name[0] ? ss->name : "ship", C_WHITE, C_BLACK);
+		}
+	}
 	/* farthest first, so the nearest are drawn on top */
 	for (int k = nsorted - 1; k >= 0; k--) {
 		ac_t *a = &tab.ac[sorted[k]];
@@ -1124,12 +1315,93 @@ static void page_head(const char *title)
 	fb_text(6, 16, FONT_BOLD, title, C_YELLOW);
 }
 
+/* the ships shown, nearest first: their indexes into ships.s */
+static int ships_sorted(int *idx)
+{
+	int n = 0;
+	if (!cfg.ships || !ships.s)
+		return 0;
+	for (int i = 0; i < ships.n; i++)
+		if (ship_visible(&ships.s[i]))
+			idx[n++] = i;
+	for (int i = 1; i < n; i++) {	/* small: insertion sort */
+		int v = idx[i], j = i - 1;
+		while (j >= 0 && ships.s[idx[j]].dist_nm > ships.s[v].dist_nm) {
+			idx[j + 1] = idx[j];
+			j--;
+		}
+		idx[j + 1] = v;
+	}
+	return n;
+}
+
+static void draw_ship_list(void)
+{
+	static int idx[SHIPS_MAX];
+	char b[32];
+	const int row_h = 15, y0 = 42, rows = (SCREEN_H - y0 - 16) / row_h;
+	int n = ships_sorted(idx);
+	snprintf(b, sizeof(b), "Ships (%d)", n);
+	page_head(b);
+	if (!cfg.ships) {
+		fb_text(8, 70, FONT_TEXT, "Ships are off: W switches them on.", C_WHITE);
+		fb_text(4, SCREEN_H - 4, FONT_SMALL, "W: ships on  Tab: aircraft  Esc: back", C_GREY);
+		return;
+	}
+	fb_text(4, 36, FONT_SMALL, "Name", C_GREY);
+	fb_text(130, 36, FONT_SMALL, "Type", C_GREY);
+	fb_text(206, 36, FONT_SMALL, "Speed", C_GREY);
+	fb_text(254, 36, FONT_SMALL, "Dist", C_GREY);
+	if (list_sel >= n)
+		list_sel = n - 1;
+	if (list_sel < 0)
+		list_sel = 0;
+	if (list_sel < list_top)
+		list_top = list_sel;
+	if (list_sel >= list_top + rows)
+		list_top = list_sel - rows + 1;
+	for (int r = 0; r < rows && list_top + r < n; r++) {
+		ship_t *sh = &ships.s[idx[list_top + r]];
+		int y = y0 + r * row_h;
+		char spd[16], dist[16];
+		if (list_top + r == list_sel)
+			fb_fill(0, y, SCREEN_W, row_h, RGB(50, 70, 110));
+		if (sh->sog10 < 0)
+			snprintf(spd, sizeof(spd), "-");
+		else if (sh->sog10 < 5)
+			snprintf(spd, sizeof(spd), "%s", sh->nav == 5 ? "moored" : sh->nav == 1 ? "anchor" : "still");
+		else if (cfg.metric)
+			snprintf(spd, sizeof(spd), "%.0f km/h", sh->sog10 * 0.1852);
+		else
+			snprintf(spd, sizeof(spd), "%.1f kt", sh->sog10 / 10.0);
+		fmt_dist(dist, sizeof(dist), sh->dist_nm);
+		fb_text_fit(4, y + 11, FONT_SMALL, sh->name[0] ? sh->name : "(no name)", 122, C_WHITE);
+		fb_text_fit(130, y + 11, FONT_SMALL, ship_type_name(sh->type), 72, ship_colour(sh));
+		fb_text(206, y + 11, FONT_SMALL, spd, C_WHITE);
+		fb_text(254, y + 11, FONT_SMALL, dist, C_WHITE);
+		fb_text(298, y + 11, FONT_SMALL, geo_compass(sh->brg), C_GREY);
+	}
+	if (!n)
+		fb_text(8, 70, FONT_TEXT, ships_err[0] ? ships_err : ships_got < 0 ? "Waiting for ships..." :
+			"No ships in range.", C_WHITE);
+	fb_text(4, SCREEN_H - 4, FONT_SMALL, "Enter: info  M: on map  Tab: aircraft  Esc: back", C_GREY);
+}
+
 static void draw_list(void)
 {
 	char b[24];
 	const int row_h = 15, y0 = 42, rows = (SCREEN_H - y0 - 16) / row_h;
+	if (list_ships) {
+		draw_ship_list();
+		return;
+	}
 	snprintf(b, sizeof(b), "Aircraft (%d)", nsorted);
 	page_head(b);
+	if (!cfg.aircraft) {
+		fb_text(8, 70, FONT_TEXT, "Aircraft are off: Q switches them on.", C_WHITE);
+		fb_text(4, SCREEN_H - 4, FONT_SMALL, "Q: aircraft on  Tab: ships  Esc: back", C_GREY);
+		return;
+	}
 	fb_text(4, 36, FONT_SMALL, "Callsign", C_GREY);
 	fb_text(76, 36, FONT_SMALL, "Type", C_GREY);
 	fb_text(118, 36, FONT_SMALL, "Alt", C_GREY);
@@ -1161,7 +1433,7 @@ static void draw_list(void)
 		if (a->has_pos && a->dist_nm < 1e8f)
 			fb_text(290, y + 11, FONT_SMALL, geo_compass(a->brg), C_GREY);
 	}
-	fb_text(4, SCREEN_H - 4, FONT_SMALL, "Up/Down  Enter: info  M: show on map  Esc: back", C_GREY);
+	fb_text(4, SCREEN_H - 4, FONT_SMALL, "Enter: info  M: on map  Tab: ships  Esc: back", C_GREY);
 }
 
 static int field(int y, const char *name, const char *val, uint16_t c)
@@ -1232,15 +1504,70 @@ static void draw_detail(void)
 	fb_text(4, SCREEN_H - 18, FONT_SMALL, "Route and details: adsbdb.com", C_DGREY);
 }
 
+static void draw_ship_page(void)
+{
+	ship_t *sh = sel_ship_p();
+	char b[96], c[32];
+	int y;
+	page_head("Ship");
+	if (!sh) {
+		fb_text(6, 60, FONT_TEXT, "No longer in range.", C_WHITE);
+		return;
+	}
+	fb_text_fit(6, 52, FONT_TITLEL, sh->name[0] ? sh->name : "(no name yet)", SCREEN_W - 12, C_YELLOW);
+	y = 76;
+	snprintf(b, sizeof(b), "%s", ship_type_name(sh->type));
+	if (sh->type)
+		snprintf(b + strlen(b), sizeof(b) - strlen(b), "  (AIS %d)", sh->type);
+	y = field(y, "Type", b, ship_colour(sh));
+	y = field(y, "Status", ship_nav_name(sh->nav)[0] ? ship_nav_name(sh->nav) : "-", C_WHITE);
+	y = field(y, "Bound for", sh->dest[0] ? sh->dest : "-", C_WHITE);
+	y = field(y, "ETA", sh->eta[0] ? sh->eta : "-", C_WHITE);
+	y += 4;
+	if (sh->sog10 >= 0) {
+		if (cfg.metric)
+			snprintf(b, sizeof(b), "%.1f km/h", sh->sog10 * 0.1852);
+		else
+			snprintf(b, sizeof(b), "%.1f kt", sh->sog10 / 10.0);
+	} else {
+		snprintf(b, sizeof(b), "-");
+	}
+	if (sh->cog >= 0)
+		snprintf(b + strlen(b), sizeof(b) - strlen(b), "  course %d\xc2\xb0", sh->cog);
+	if (sh->heading >= 0)
+		snprintf(b + strlen(b), sizeof(b) - strlen(b), "  heading %d\xc2\xb0", sh->heading);
+	y = field(y, "Speed", b, C_WHITE);
+	if (sh->length > 0)
+		snprintf(b, sizeof(b), "%d m  (%s)", sh->length, sh->length >= 300 ? "very large" :
+			 sh->length >= 150 ? "large" : sh->length >= 50 ? "medium" : sh->length >= 20 ? "small" :
+			 "small craft");
+	else
+		snprintf(b, sizeof(b), "-");
+	if (sh->cls)
+		snprintf(b + strlen(b), sizeof(b) - strlen(b), "  class %c", sh->cls);
+	y = field(y, "Size", b, C_WHITE);
+	y = field(y, "Flag", sh->flag[0] ? sh->flag : "-", C_WHITE);
+	snprintf(b, sizeof(b), "%lu%s%s", (unsigned long)sh->mmsi, sh->callsign[0] ? "  call " : "", sh->callsign);
+	y = field(y, "MMSI", b, C_WHITE);
+	y += 4;
+	fmt_dist(c, sizeof(c), sh->dist_nm);
+	snprintf(b, sizeof(b), "%s  %s (%d\xc2\xb0)", c, geo_compass(sh->brg), (int)sh->brg);
+	y = field(y, "From home", b, C_WHITE);
+	snprintf(b, sizeof(b), "%.4f, %.4f", sh->lat, sh->lon);
+	y = field(y, "Position", b, C_WHITE);
+	fb_text(4, SCREEN_H - 4, FONT_SMALL, "B or Tab: next ship  Esc: back", C_GREY);
+	fb_text(4, SCREEN_H - 18, FONT_SMALL, "Ship data: Open Waters AIS (ais.openwaters.io)", C_DGREY);
+}
+
 static void draw_help(void)
 {
 	static const char *const lines[][2] = {
 		{ "Arrows  + -", "move the map, zoom" },
-		{ "Tab", "next aircraft (Shift: previous)" },
+		{ "Tab", "next aircraft, or ship if one is selected" },
 		{ "Enter", "details and route" },
-		{ "F  H", "follow it; back to home" },
-		{ "Shift+H", "home here for now (H: back)" },
-		{ "L", "aircraft list" },
+		{ "F  H", "follow it; home (Shift+H: here for now)" },
+		{ "Q  W  B", "aircraft on/off; ships off/moving/all; next ship" },
+		{ "L  Shift+L", "aircraft list; ship list (Tab: swap)" },
 		{ "G", "home: postcode, Wi-Fi, ..." },
 		{ "S", "settings" },
 		{ "M", "next map" },
@@ -1257,8 +1584,8 @@ static void draw_help(void)
 		fb_text(8, 40 + 15 * (int)i, FONT_SMALLL, lines[i][0], C_YELLOW);
 		fb_text(98, 40 + 15 * (int)i, FONT_SMALLL, lines[i][1], C_WHITE);
 	}
-	fb_text(8, SCREEN_H - 20, FONT_SMALL, "Aircraft: adsb.fi (adsb.fi), adsb.lol (ODbL),", C_GREY);
-	fb_text(8, SCREEN_H - 6, FONT_SMALL, "adsbdb.com, beacondb.net, postcodes.io, ip-api.com", C_GREY);
+	fb_text(8, SCREEN_H - 20, FONT_SMALL, "adsb.fi, adsb.lol (ODbL), adsbdb, ships: openwaters.io", C_GREY);
+	fb_text(8, SCREEN_H - 6, FONT_SMALL, "beacondb.net, postcodes.io, ip-api.com", C_GREY);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1305,7 +1632,7 @@ static void fmt_mb(char *b, int n, long mb)
 		snprintf(b, n, "%ld MB", mb);
 }
 
-enum { SET_VIEW, SET_SOURCE, SET_LOLKEY, SET_RADIUS, SET_MAP, SET_COLOUR, SET_SHOW, SET_LABELS, SET_PATHS,
+enum { SET_VIEW, SET_SOURCE, SET_LOLKEY, SET_RADIUS, SET_MAP, SET_COLOUR, SET_SHOW, SET_AIRCRAFT, SET_SHIPS, SET_LABELS, SET_PATHS,
        SET_RINGS, SET_UNITS, SET_REFRESH, SET_SWEEP, SET_PING, SET_CACHE, SET_CLEAR, SET_MAXAC, SET_CLOCK,
        SET_COUNT };
 #define SET_VIS 15	/* rows on screen; the page scrolls */
@@ -1382,6 +1709,24 @@ static void draw_settings(void)
 			} else {
 				snprintf(v, sizeof(v), "%s%s", show_name[cfg.show],
 					 cfg.show == SHOW_ALL ? "" : "");
+			}
+			break;
+		case SET_AIRCRAFT:
+			name = "Aircraft (Q)";
+			snprintf(v, sizeof(v), "%s", cfg.aircraft ? "on" : "off (not fetched)");
+			break;
+		case SET_SHIPS:
+			name = "Ships (W)";
+			{
+				const char *m = cfg.ships == 0 ? "off" : cfg.ships == 1 ? "moving only" : "all";
+				if (!cfg.ships)
+					snprintf(v, sizeof(v), "%s", m);
+				else if (ships_err[0])
+					snprintf(v, sizeof(v), "%s: %s", m, ships_err);
+				else if (ships_got >= 0)
+					snprintf(v, sizeof(v), "%s: %d found", m, ships_got);
+				else
+					snprintf(v, sizeof(v), "%s: waiting", m);
 			}
 			break;
 		case SET_PING:
@@ -1522,6 +1867,7 @@ static void draw(void)
 	case S_MAP: draw_map(); break;
 	case S_LIST: draw_list(); break;
 	case S_DETAIL: draw_detail(); break;
+	case S_SHIP: draw_ship_page(); break;
 	case S_HELP: draw_help(); break;
 	case S_SETTINGS: draw_settings(); break;
 	case S_LOCATE: draw_locate(); break;
@@ -1625,6 +1971,55 @@ static void fetch_aircraft(void)
 		fetch_fail = 1;
 }
 
+static void sink_ships(void *arg, const char *d, int n)
+{
+	(void)arg;
+	ships_feed(&sparser, d, n);
+}
+
+/* ships in a box the size of the aircraft radius, from Open Waters AIS */
+static void fetch_ships(void)
+{
+	char url[160];
+	double la = cfg.have_home ? cfg.lat : view_lat, lo = cfg.have_home ? cfg.lon : view_lon;
+	double dla = cfg.radius / 60.0, dlo = dla / fmax(0.2, cos(la * M_PI / 180));
+	if (4 * dla * dlo > 95) {	/* anonymous requests: at most 100 square degrees */
+		double k = sqrt(95 / (4 * dla * dlo));
+		dla *= k;
+		dlo *= k;
+	}
+	ships_fetch = plat_ms();
+	if (ships_init(&ships)) {
+		snprintf(last_err, sizeof(last_err), "no memory for ships");
+		return;
+	}
+	ships.home_lat = la;
+	ships.home_lon = lo;
+	/* ships only (no buoys or base stations), heard in the last 15 minutes
+	 * (the area default is 7 days: half a megabyte around the Solent; an hour
+	 * still 280 KB). Ships report at least every 3 minutes at anchor or
+	 * moored, every few seconds under way.  Moving only asks for half a knot
+	 * or more, so the server leaves the rest out */
+	snprintf(url, sizeof(url), "https://ais.openwaters.io/v1/vessels?bbox=%.3f,%.3f,%.3f,%.3f"
+		 "&kind=vessel&max_age=15m%s", la - dla, lo - dlo, la + dla, lo + dlo,
+		 cfg.ships == 1 ? "&min_sog=0.5" : "");
+	ships_begin(&sparser, &ships);
+	if (http_begin(url, NULL, sink_ships, NULL)) {
+		ships_end(&sparser, 0);
+		snprintf(ships_err, sizeof(ships_err), "%s", http_error());
+		return;
+	}
+	job = J_SHIPS;
+	fetch_started = plat_ms();
+}
+
+static void say_ships_err(void)
+{
+	char b[64];
+	snprintf(b, sizeof(b), "Ships: %s", ships_err);
+	say(b);
+}
+
 static void sink_tile(void *arg, const char *d, int n)
 {
 	(void)arg;
@@ -1701,8 +2096,10 @@ static void set_home(double lat, double lon, const char *how)
 	follow = 0;
 	cfg_changed();
 	adsb_measure(&tab, cfg.lat, cfg.lon);
+	ships_measure(&ships, cfg.lat, cfg.lon);
 	rebuild_sorted();
 	last_fetch = 0;		/* fetch around the new home now */
+	ships_fetch = 0;
 	snprintf(loc_msg, sizeof(loc_msg), "Home set: %.4f, %.4f (%s)", lat, lon, how);
 }
 
@@ -1837,6 +2234,24 @@ static void job_done(int ok)
 		}
 		break;
 	}
+	case J_SHIPS:
+		ships_end(&sparser, ok && st == 200);
+		if (ok && st == 200) {
+			ships_ok = plat_ms();
+			ships_got = sparser.count;
+			ships_err[0] = 0;
+			if (sel_ship && !sel_ship_p())
+				sel_ship = 0;
+		} else {
+			if (ok)
+				snprintf(ships_err, sizeof(ships_err), "HTTP %d", st);
+			else
+				snprintf(ships_err, sizeof(ships_err), "%s", http_error());
+			if (ok && st == 429)
+				ships_fetch = plat_ms() + 60000;	/* over the anonymous limit: wait a minute more */
+			say_ships_err();
+		}
+		break;
 	case J_POSTCODE: {
 		int f1, f2;
 		double la = json_num(small, small_n, "result.latitude", &f1);
@@ -1969,6 +2384,29 @@ static void select_step(int dir)
 			break;
 	}
 	sel_hex = tab.ac[sorted[cur]].hex;
+	sel_ship = 0;
+	dirty = 1;
+}
+
+/* the next ship, nearest first */
+static void ship_step(int dir)
+{
+	static int idx[SHIPS_MAX];
+	int n, cur = -1;
+	if (!cfg.ships || !ships.s)
+		return;
+	n = ships_sorted(idx);
+	if (!n) {
+		say("No ships in range");
+		return;
+	}
+	for (int k = 0; k < n; k++)
+		if (ships.s[idx[k]].mmsi == sel_ship)
+			cur = k;
+	cur = cur < 0 ? (dir > 0 ? 0 : n - 1) : (cur + dir + n) % n;
+	sel_ship = ships.s[idx[cur]].mmsi;
+	sel_hex = 0;
+	follow = 0;
 	dirty = 1;
 }
 
@@ -1979,7 +2417,31 @@ static void select_bearing(int dir)
 	float cur = -1, best_d = 1e9f;
 	double cla, clo;
 	ac_t *best = NULL, *s = selected();
+	ship_t *ss = sel_ship_p();
 	radar_centre(&cla, &clo);
+	if (ss) {	/* a ship selected: the next ship round the scope */
+		ship_t *bs = NULL;
+		cur = (float)geo_bearing(cla, clo, ss->lat, ss->lon);
+		for (int i = 0; i < ships.n; i++) {
+			ship_t *sh = &ships.s[i];
+			float d, b;
+			if (sh == ss || !ship_visible(sh) || geo_dist_nm(cla, clo, sh->lat, sh->lon) > rrange())
+				continue;
+			b = (float)geo_bearing(cla, clo, sh->lat, sh->lon);
+			d = dir > 0 ? b - cur : cur - b;
+			while (d <= 0)
+				d += 360;
+			if (d < best_d) {
+				best_d = d;
+				bs = sh;
+			}
+		}
+		if (bs) {
+			sel_ship = bs->mmsi;
+			dirty = 1;
+		}
+		return;
+	}
 	if (s && s->has_pos)
 		cur = (float)geo_bearing(cla, clo, s->lat, s->lon);
 	for (int i = 0; i < tab.n; i++) {
@@ -2002,6 +2464,7 @@ static void select_bearing(int dir)
 	}
 	if (best) {
 		sel_hex = best->hex;
+		sel_ship = 0;
 		dirty = 1;
 	}
 }
@@ -2009,6 +2472,11 @@ static void select_bearing(int dir)
 static void open_detail(void)
 {
 	ac_t *a = selected();
+	if (sel_ship_p()) {
+		screen = S_SHIP;
+		dirty = 1;
+		return;
+	}
 	if (!a)
 		return;
 	if (det.hex != a->hex) {
@@ -2060,6 +2528,22 @@ static void change_setting(int d)
 		break;
 	case SET_COLOUR:
 		cfg.colour = !cfg.colour;
+		break;
+	case SET_AIRCRAFT:
+		cfg.aircraft = !cfg.aircraft;
+		if (!cfg.aircraft) {
+			sel_hex = 0;
+			follow = 0;
+		} else {
+			last_fetch = 0;
+		}
+		rebuild_sorted();
+		break;
+	case SET_SHIPS:
+		cfg.ships = (cfg.ships + d + 3) % 3;
+		if (!cfg.ships)
+			sel_ship = 0;
+		ships_fetch = 0;
 		break;
 	case SET_PING:
 		cfg.ping = (cfg.ping + d + 5) % 5;
@@ -2206,15 +2690,53 @@ static void key(int k, int mods)
 			sweep_last = -1;
 			cfg_changed();
 			break;
-		case K_TAB: select_step(mods & KM_SHIFT ? -1 : 1); break;
-		case 'n': select_step(1); break;
+		/* Tab steps among the same kind as the selection: ships after a
+		 * ship, aircraft otherwise (B always steps through ships) */
+		case K_TAB:
+			if (sel_ship_p() || !cfg.aircraft)
+				ship_step(mods & KM_SHIFT ? -1 : 1);
+			else
+				select_step(mods & KM_SHIFT ? -1 : 1);
+			break;
+		case 'n':
+			if (sel_ship_p() || !cfg.aircraft)
+				ship_step(1);
+			else
+				select_step(1);
+			break;
 		case 'p': case 'P':
 			cfg.paths = (cfg.paths + 1) % 3;
 			cfg_changed();
 			say(cfg.paths == 0 ? "Paths: all" : cfg.paths == 1 ? "Paths: selected" : "Paths: off");
 			break;
 		case K_ENTER: open_detail(); break;
-		case K_ESC: sel_hex = 0; follow = 0; break;
+		case K_ESC: sel_hex = 0; sel_ship = 0; follow = 0; break;
+		case 'b': case 'B':
+			if (!cfg.ships)
+				say("Ships are off (W to switch on)");
+			else
+				ship_step(mods & KM_SHIFT ? -1 : 1);
+			break;
+		case 'q': case 'Q':	/* aircraft on/off (Q beside W: ships) */
+			cfg.aircraft = !cfg.aircraft;
+			if (!cfg.aircraft) {
+				sel_hex = 0;
+				follow = 0;
+			} else {
+				last_fetch = 0;	/* fetch now */
+			}
+			rebuild_sorted();
+			cfg_changed();
+			say(cfg.aircraft ? "Aircraft: on" : "Aircraft: off");
+			break;
+		case 'w': case 'W':
+			cfg.ships = (cfg.ships + 1) % 3;
+			if (!cfg.ships)
+				sel_ship = 0;
+			ships_fetch = 0;
+			cfg_changed();
+			say(cfg.ships == 0 ? "Ships: off" : cfg.ships == 1 ? "Ships: moving only" : "Ships: all");
+			break;
 		case 'f': case 'F':
 			if (selected()) {
 				follow = !follow;
@@ -2250,15 +2772,28 @@ static void key(int k, int mods)
 			sweep_last = -1;
 			/* fetch around it now; distances from it */
 			adsb_measure(&tab, cfg.lat, cfg.lon);
+			ships_measure(&ships, cfg.lat, cfg.lon);	/* nearest first from here at once */
 			rebuild_sorted();
 			last_fetch = 0;
+			ships_fetch = 0;
 			ac_hold_until = 0;
 			break;
 		case 'l': case 'L':
 			screen = S_LIST;
-			for (int i = 0; i < nsorted; i++)
-				if (tab.ac[sorted[i]].hex == sel_hex)
-					list_sel = i;
+			/* Shift+L, or a ship selected: the ship list */
+			list_ships = (mods & KM_SHIFT) || sel_ship_p();
+			list_sel = list_top = 0;
+			if (list_ships) {
+				static int idx[SHIPS_MAX];
+				int n = ships_sorted(idx);
+				for (int i = 0; i < n; i++)
+					if (ships.s[idx[i]].mmsi == sel_ship)
+						list_sel = i;
+			} else {
+				for (int i = 0; i < nsorted; i++)
+					if (tab.ac[sorted[i]].hex == sel_hex)
+						list_sel = i;
+			}
 			break;
 		case 'g': case 'G': screen = S_LOCATE; loc_menu = 0; loc_msg[0] = 0; break;
 		case 's': case 'S': screen = S_SETTINGS; break;
@@ -2288,6 +2823,45 @@ static void key(int k, int mods)
 		}
 		break;
 	case S_LIST:
+		if (k == K_TAB) {	/* aircraft <-> ships */
+			list_ships = !list_ships;
+			list_sel = list_top = 0;
+			break;
+		}
+		if (list_ships) {
+			static int idx[SHIPS_MAX];
+			int n = ships_sorted(idx);
+			switch (k) {
+			case K_UP: list_sel--; break;
+			case K_DOWN: list_sel++; break;
+			case K_PGUP: list_sel -= 10; break;
+			case K_PGDN: list_sel += 10; break;
+			case K_ENTER: case 'm': case 'M':
+				if (list_sel >= 0 && list_sel < n) {
+					ship_t *sh = &ships.s[idx[list_sel]];
+					sel_ship = sh->mmsi;
+					sel_hex = 0;
+					follow = 0;
+					if (k == K_ENTER) {
+						screen = S_SHIP;
+					} else {
+						view_lat = sh->lat;
+						view_lon = sh->lon;
+						screen = S_MAP;
+					}
+				}
+				break;
+			case 'w': case 'W':
+				if (!cfg.ships) {
+					cfg.ships = 1;
+					ships_fetch = 0;
+					cfg_changed();
+				}
+				break;
+			case K_ESC: case 'l': case 'L': screen = S_MAP; break;
+			}
+			break;
+		}
 		switch (k) {
 		case K_UP: list_sel--; break;
 		case K_DOWN: list_sel++; break;
@@ -2310,6 +2884,14 @@ static void key(int k, int mods)
 				screen = S_MAP;
 			}
 			break;
+		case 'q': case 'Q':
+			if (!cfg.aircraft) {
+				cfg.aircraft = 1;
+				last_fetch = 0;
+				rebuild_sorted();
+				cfg_changed();
+			}
+			break;
 		case K_ESC: case 'l': case 'L': screen = S_MAP; break;
 		}
 		break;
@@ -2318,6 +2900,12 @@ static void key(int k, int mods)
 		case K_ESC: case K_ENTER: screen = S_MAP; break;
 		case 'f': case 'F': follow = 1; screen = S_MAP; break;
 		case K_TAB: select_step(mods & KM_SHIFT ? -1 : 1); open_detail(); break;
+		}
+		break;
+	case S_SHIP:
+		switch (k) {
+		case K_ESC: case K_ENTER: screen = S_MAP; break;
+		case 'b': case 'B': case K_TAB: ship_step(mods & KM_SHIFT ? -1 : 1); break;
 		}
 		break;
 	case S_HELP:
@@ -2493,9 +3081,12 @@ void app_step(void)
 			int tiles = screen == S_MAP && cfg.view == VIEW_MAP && maps_wanting() > 0;
 			uint32_t due = (uint32_t)refresh_s() * (tiles ? 2500 : 1000);
 			int held = ac_hold_until && (int32_t)(ac_hold_until - now) > 0;
-			if (!held && (!last_fetch || now - last_fetch >= due)) {
+			if (cfg.aircraft && !held && (!last_fetch || now - last_fetch >= due)) {
 				if (cfg.have_home || screen == S_MAP)
 					fetch_aircraft();
+			} else if (cfg.ships && (cfg.have_home || screen == S_MAP) &&
+				   (!ships_fetch || (int32_t)(now - ships_fetch) >= (cfg.ships == 2 ? 60000 : 30000))) {
+				fetch_ships();	/* ships move slowly: 30 s (moving), 60 s (all, a bigger reply) */
 			} else if (tiles) {
 				fetch_tile();
 			}
