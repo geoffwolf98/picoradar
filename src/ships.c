@@ -324,7 +324,7 @@ static void wakes(ship_table_t *t)
 		}
 		if (w->n) {	/* only when it has moved */
 			int last = (w->head + SHIP_TRAIL_N - 1) % SHIP_TRAIL_N;
-			if (geo_dist_nm(w->lat[last], w->lon[last], s->lat, s->lon) < 0.027)
+			if (geo_dist_nm(w->lat[last], w->lon[last], s->lat, s->lon) < 0.054)	/* 100 m: longer wakes at 10 s updates */
 				continue;
 		}
 		w->lat[w->head] = s->lat;

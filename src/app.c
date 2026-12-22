@@ -125,6 +125,7 @@ static int cfg_load(void)
 	cfg.rings = 1;
 	cfg.max_ac = 400;
 	cfg.aircraft = 1;
+	cfg.ships = 1;		/* ships on, moving only: the small request */
 	cfg.cache_mb = 1000;
 	cfg.clock = 150;
 	cfg.sweep = 4;
@@ -180,7 +181,8 @@ static int cfg_load(void)
 	if (!strcmp(v, "off"))
 		cfg.aircraft = 0;
 	kv(t, "ships", v, sizeof(v));
-	cfg.ships = !strcmp(v, "moving") ? 1 : !strcmp(v, "all") ? 2 : 0;
+	if (v[0])	/* not in the file: the default (moving) */
+		cfg.ships = !strcmp(v, "moving") ? 1 : !strcmp(v, "all") ? 2 : 0;
 	kv(t, "cache_mb", v, sizeof(v));
 	if (v[0])
 		cfg.cache_mb = atoi(v) < 0 ? 0 : atoi(v);
@@ -315,6 +317,9 @@ static int job = J_NONE;
 static uint32_t ac_hold_until;	/* the source said "too many requests": wait */
 static uint32_t last_fetch, last_ok, fetch_started;
 static int fetch_fail;
+static int ac_slow;		/* "too many requests" this session: wait 2^n times longer */
+static int ac_fails;		/* failed aircraft updates in a row: each doubles the wait */
+static uint32_t ac_last_req;	/* when the last aircraft request went out, forced or not */
 static char last_err[48];
 static char small[6144];
 static int small_n;
@@ -1658,6 +1663,12 @@ static int key_n;
 static int refresh_s(void)
 {
 	int r = cfg.refresh > 0 ? cfg.refresh : cfg.source == SRC_LOCAL ? 3 : 8;
+	/* told "too many requests": slower for the rest of the session, up to a minute */
+	if (ac_slow && cfg.source != SRC_LOCAL) {
+		r <<= ac_slow;
+		if (r > 60)
+			r = 60;
+	}
 	/* adsb.lol without a key allows 500 requests a day for each internet
 	 * address: one every 3 minutes keeps inside it */
 	if (cfg.source == SRC_ADSBLOL && !cfg.lol_key[0] && r < 180)
@@ -1797,7 +1808,8 @@ static void draw_settings(void)
 			break;
 		case SET_REFRESH:
 			name = "Update every";
-			snprintf(v, sizeof(v), "%d s%s", refresh_s(), cfg.refresh ? "" : " (auto)");
+			snprintf(v, sizeof(v), "%d s%s%s", refresh_s(), cfg.refresh ? "" : " (auto)",
+				 ac_slow ? ", slowed (limit)" : "");
 			break;
 		}
 		if (r == set_row)
@@ -1976,6 +1988,7 @@ static void fetch_aircraft(void)
 		break;
 	}
 	last_fetch = plat_ms();
+	ac_last_req = last_fetch;
 	if (cfg.source == SRC_ADSBLOL && cfg.lol_key[0]) {
 		char hb[96];
 		snprintf(hb, sizeof(hb), "x-api-key: %s", cfg.lol_key);
@@ -2128,6 +2141,7 @@ static void job_done(int ok)
 		adsb_end(&parser, ok && st == 200);
 		if (ok && st == 200) {
 			last_ok = plat_ms();
+			ac_fails = 0;
 			fetch_fail = 0;
 			last_err[0] = 0;
 			if (cfg.have_home)
@@ -2141,6 +2155,13 @@ static void job_done(int ok)
 			}
 		} else {
 			fetch_fail = 1;
+			if (ac_fails < 10)
+				ac_fails++;
+			/* adsb.fi counts refused and bad requests (400, 401, 403, 404,
+			 * 429) toward its limit, and a run of them gets the address
+			 * blocked for a while: after a 4xx, wait at least a minute */
+			if (ok && st >= 400 && st < 500 && st != 429 && st != 401 && st != 403)
+				ac_hold_until = plat_ms() + 60000;
 			if (ok && (st == 401 || st == 403) && cfg.source == SRC_AIRPLANES) {
 				/* airplanes.live only serves its feeders now: move on */
 				cfg.source = SRC_ADSBFI;
@@ -2153,6 +2174,8 @@ static void job_done(int ok)
 				ac_hold_until = plat_ms() + 30u * 60 * 1000;
 				snprintf(last_err, sizeof(last_err), "%s refused (%d): try another", src_name[cfg.source], st);
 			} else if (ok && st == 429) {	/* over its limit: wait as long as it says */
+				if (ac_slow < 3)
+					ac_slow++;	/* and ask less often after: 16, 32, then 60 s */
 				char ra[16];
 				long secs = http_reply_header("Retry-After", ra, sizeof(ra)) > 0 ? atol(ra) : 600;
 				if (secs < 60)
@@ -2615,7 +2638,9 @@ static void change_setting(int d)
 		sel_hex = 0;
 		last_ok = 0;
 		last_fetch = 0;
-		ac_hold_until = 0;
+		ac_hold_until = 0;	/* a different source: its own limits */
+		ac_fails = 0;
+		ac_slow = 0;
 		fetch_fail = 0;
 		last_err[0] = 0;
 		if (job == J_AC)
@@ -2789,9 +2814,8 @@ static void key(int k, int mods)
 			adsb_measure(&tab, cfg.lat, cfg.lon);
 			ships_measure(&ships, cfg.lat, cfg.lon);	/* nearest first from here at once */
 			rebuild_sorted();
-			last_fetch = 0;
+			last_fetch = 0;	/* now, unless the source asked us to wait */
 			ships_fetch = 0;
-			ac_hold_until = 0;
 			break;
 		case 'l': case 'L':
 			screen = S_LIST;
@@ -3099,12 +3123,22 @@ void app_step(void)
 			int tiles = screen == S_MAP && cfg.view == VIEW_MAP && maps_wanting() > 0;
 			uint32_t due = (uint32_t)refresh_s() * (tiles ? 2500 : 1000);
 			int held = ac_hold_until && (int32_t)(ac_hold_until - now) > 0;
+			/* failing: back off, doubling each time, up to 5 minutes */
+			if (ac_fails) {
+				uint32_t b = due << (ac_fails > 6 ? 6 : ac_fails);
+				due = b > 300000 ? 300000 : b;
+			}
+			/* never faster than one request every 2 s, however it's
+			 * asked for (Space, Shift+H, settings): adsb.fi allows 1 a second */
+			if (ac_last_req && now - ac_last_req < 2000)
+				held = 1;
 			if (cfg.aircraft && !held && (!last_fetch || now - last_fetch >= due)) {
 				if (cfg.have_home || screen == S_MAP)
 					fetch_aircraft();
 			} else if (cfg.ships && (cfg.have_home || screen == S_MAP) &&
-				   (!ships_fetch || (int32_t)(now - ships_fetch) >= (cfg.ships == 2 ? 60000 : 30000))) {
-				fetch_ships();	/* ships move slowly: 30 s (moving), 60 s (all, a bigger reply) */
+				   (!ships_fetch || (int32_t)(now - ships_fetch) >= (cfg.ships == 2 ? 60000 : 10000))) {
+				fetch_ships();	/* moving only: every 10 s (a small reply, 6 a minute against
+						 * the 20 allowed); all: every 60 s (a much bigger reply) */
 			} else if (tiles) {
 				fetch_tile();
 			}

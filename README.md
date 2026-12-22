@@ -12,6 +12,28 @@ There's a list view and a detail page showing each flight's route.
 **Runs on real hardware:** PicoRadar has been running on a PicoCalc with a
 Pico 2 W: Wi-Fi, HTTPS, the live maps, the radar screen, aircraft and ships.
 
+## New in 0.8.2
+
+* After a "too many requests" (429) reply, PicoRadar waits (Retry-After, or
+  10 min) and then asks less often for the rest of the session: every 16 s,
+  then 32 s, then 60 s after further 429s. Settings shows "slowed (limit)".
+  Changing the source, or restarting, goes back to normal.
+
+## New in 0.8.1
+
+* Gentler on adsb.fi, which allows 1 request a second and counts refused or
+  bad requests (400, 401, 403, 404, 429) toward that, with a temporary
+  address block for too many:
+  * never more than one aircraft request every 2 s, even when forced (Space,
+    Shift+H, changing settings);
+  * failures back off: each failure in a row doubles the wait, up to 5 min;
+  * after a 4xx reply, at least a minute before trying again;
+  * Shift+H and H no longer cancel a "too many requests" wait.
+* Normal running is unchanged: one request every 8 s.
+* Ships are on by default ("moving only", the smaller request; W cycles
+  off / moving / all). A saved `ships=off` still keeps them off.
+* Ships on "moving only" update every 10 s (was 30 s); "all" stays at 60 s.
+
 ## New in 0.8.0
 
 * First release marked as running on a PicoCalc (everything from 0.7.x).
@@ -38,7 +60,7 @@ Pico 2 W: Wi-Fi, HTTPS, the live maps, the radar screen, aircraft and ships.
 ## New in 0.7.8
 
 * Ships leave wakes: a line in the ship's colour showing where it has been,
-  a point per update (every 30 or 60 s) once it has moved 50 m, up to 32
+  a point per update (every 30 or 60 s) once it has moved 100 m (50 m before 0.8.1), up to 32
   points (about 16 to 30 minutes). Up to 64 moving ships have one, nearest
   first. They follow the same Paths setting (P) as aircraft: all, selected
   only, off.
@@ -84,7 +106,7 @@ Pico 2 W: Wi-Fi, HTTPS, the live maps, the radar screen, aircraft and ships.
 
 * **Ships at sea**, from AIS via [Open Waters AIS](https://ais.openwaters.io)
   (free, no account). Switch them on with **W** or the "Ships" setting:
-  off (the default), moving only, or all (the feed also holds boats moored for days).
+  off, moving only (the default from 0.8.1), or all (the feed also holds boats moored for days).
 * Fetched every 30 s for the same radius as the aircraft (the anonymous limit is
   20 area requests a minute, so this is well inside it).
 * Map: a hull pointing along its heading, coloured by type: cargo green, tanker red,
@@ -297,7 +319,7 @@ FatFs and font code come from simimod / PicoWikiGuide (same author); the LCD's
 
 ```sh
 cd ~/CLAUDE/pico
-tar xzf picoradar-0.8.0.tar.gz            # unpacks to picoradar/
+tar xzf picoradar-0.8.2.tar.gz            # unpacks to picoradar/
 cd picoradar
 export PICO_SDK_PATH=~/CLAUDE/pico/sdk-pico
 cmake -S pico -B build-pico                # PICO_BOARD defaults to pico2_w

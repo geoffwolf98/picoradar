@@ -5,7 +5,7 @@
 #ifndef PF_APP_H
 #define PF_APP_H
 
-#define PF_VERSION "0.8.0"
+#define PF_VERSION "0.8.2"
 
 void app_init(void);
 /* one turn of the main loop: keys, network jobs, drawing */
